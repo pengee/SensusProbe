@@ -332,15 +332,27 @@ static void load_cfg(void)
                         g_grab_ids = atoi(val) != 0;
                     else if (seq(eq, "rd") == 0) {
                         int vl = (int)strlen(val);
-                        while (vl > 0 && (val[vl-1] == '\r' || val[vl-1] == '\n'
-                               || val[vl-1] == ' ')) val[--vl] = 0;
+                        while (vl > 0 && (unsigned char)val[vl-1] <= ' ') val[--vl] = 0;
                         sp_norm_name(val, g_rd_name, (int)sizeof(g_rd_name));
+                        /* QO: rd=DSK0_ and rd=DSK0 are the same target - the
+                         * sanitized dev names compare WITHOUT the trailing
+                         * '_'. QN lost the whole RAW-PASS because the cfg
+                         * value arrived as "DSK0__" (g_rd_name reported as
+                         * "DSK0_" after sp_norm_name ate exactly one '_') -
+                         * so strip trailing whitespace, then ALL '_' */
+                        {
+                            int rl = (int)strlen(g_rd_name);
+                            while (rl > 0 && (unsigned char)g_rd_name[rl-1] <= ' ')
+                                g_rd_name[--rl] = 0;
+                            while (rl > 0 && g_rd_name[rl-1] == '_')
+                                g_rd_name[--rl] = 0;
+                        }
                     }
                     else if (seq(eq, "grab") == 0) {
                         int vl;
-                        while (*val == ' ') val++;
+                        while (*val == ' ' || *val == '\t') val++;
                         vl = (int)strlen(val);
-                        while (vl > 0 && (val[vl-1] == '\r' || val[vl-1] == '\n'))
+                        while (vl > 0 && (unsigned char)val[vl-1] <= ' ')
                             val[--vl] = 0;
                         scpy(g_grab_spec, (int)sizeof(g_grab_spec), val);
                     }
@@ -354,11 +366,11 @@ static void load_cfg(void)
                                && g_skip_n < 8) {
                             int j = 0;
                             while (*val && *val != ',' && *val != '\r' && *val != '\n'
-                                   && *val != ' ' && j < 23)
+                                   && *val != ' ' && *val != '\t' && j < 23)
                                 g_skip[g_skip_n][j++] = *val++;
                             g_skip[g_skip_n][j] = 0;
                             if (j > 0) g_skip_n++;
-                            while (*val == ',' || *val == ' ') val++;
+                            while (*val == ',' || *val == ' ' || *val == '\t') val++;
                         }
                     }
                 } else if (!*val) break;

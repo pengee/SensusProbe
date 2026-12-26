@@ -137,16 +137,26 @@ static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
     if (!buf) { rep_err("fg_alloc", 0); return; }
     want = (size > FG_FILE_CAP) ? FG_FILE_CAP : (DWORD)size;
 
-    /* QN FIX: FILE_ATTRIBUTE_NORMAL may not be OR'd with anything - that
-     * combination failed every grab on the unit with ERROR_INVALID_PARAMETER
-     * (0x57). Attribute-less open + sequential hint is what CE7 accepts. */
+    /* QO FIX (from QM+QN field evidence, both failed 0x57): the two suspects
+     * common to both attempts were FILE_FLAG_SEQUENTIAL_SCAN and
+     * FILE_SHARE_DELETE - an old/vendor FSD rejects parameters it does not
+     * implement with exactly ERROR_INVALID_PARAMETER. Strip BOTH: this call
+     * now mirrors the proven exporter/cfg signature (NORMAL attr, plain
+     * READ|WRITE sharing). On failure also stat the path so ONE capture
+     * tells us which layer (path vs open) rejects. */
     h = CreateFileW(pathw, GENERIC_READ,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
                     NULL, OPEN_EXISTING,
-                    FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+                    FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
+        DWORD e1 = GetLastError(), e2;
         kbuild(key, (int)sizeof(key), "g", gi, "_action");
-        rep_err(key, GetLastError());
+        rep_err(key, e1);
+        e2 = GetFileAttributesW(pathw);
+        kbuild(key, (int)sizeof(key), "g", gi, "_stat");
+        rep_hex(key, e2);            /* INVALID(0xFFFFFFFF)+err => path layer */
+        if (e2 == INVALID_FILE_ATTRIBUTES)
+            rep_err("fg_stat_lasterr", GetLastError());
         free(buf);
         return;
     }

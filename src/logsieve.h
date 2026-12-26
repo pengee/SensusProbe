@@ -15,10 +15,11 @@ int  ls_id_hit(const char *blob, int len);
  * the file starts binary; mirrors the census' magic recognition */
 void ls_magic(const unsigned char *head, int n, char *out, int m);
 
-/* slot dirs: names like "040_20261103080507_R". Select the newest `max` by
- * the embedded 14-digit timestamp (NOT by seq prefix - it wraps). Names
- * without a usable stamp never win against stamped names.
- * Writes up to max indices into out_idx (newest first); returns count. */
+/* slot dirs: names like "040_20261103080507_R". QO: reset-trigger slots
+ * ("_R") are picked FIRST (crash-adjacent, keep them while they exist),
+ * then newest by the embedded 14-digit timestamp (NOT by seq prefix - it
+ * wraps). Names without a usable stamp never win against stamped names.
+ * Writes up to max indices into out_idx (best first); returns count. */
 int  ls_slot_pick(char names[64][40], int n, int out_idx[4], int max);
 
 /* ---- MBR / geometry decode (pure; input = head sectors buffer) ---- */

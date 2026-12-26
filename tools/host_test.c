@@ -451,7 +451,8 @@ static void test_logsieve(void)
         CHECK(strlen(m) == 7, "sieve: magic truncated");
     }
 
-    {   /* slot pick: newest by embedded timestamp, seq prefix must NOT win */
+    {   /* slot pick: QO - reset-trigger slots FIRST (crash-adjacent), then
+         * newest by embedded timestamp; seq prefix must NOT win */
         static char nm[64][40];
         static char nok[64][40];
         int oi[4], n;
@@ -460,10 +461,14 @@ static void test_logsieve(void)
         strcpy(nm[2], "040_20261103080507_R");
         strcpy(nm[3], "nokey");
         n = ls_slot_pick(nm, 4, oi, 2);
-        CHECK(n == 2 && oi[0] == 1 && oi[1] == 2, "sieve: slot pick by time");
+        CHECK(n == 2 && oi[0] == 2 && oi[1] == 1, "sieve: R slot wins, then time");
         strcpy(nok[0], "nokey");
         n = ls_slot_pick(nok, 1, oi, 2);
         CHECK(n == 0, "sieve: unstamped never picked");
+        strcpy(nm[1], "002_20261216000000_R");   /* two R slots: newer R first */
+        n = ls_slot_pick(nm, 4, oi, 3);
+        CHECK(n == 3 && oi[0] == 1 && oi[1] == 2 && oi[2] == 0,
+              "sieve: two R slots by time then DTC");
     }
 
     {   /* MBR decode: two parts, three holes, sig + GPT detect */

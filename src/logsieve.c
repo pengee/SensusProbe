@@ -53,6 +53,18 @@ static const char *ls_stamp_key(const char *nm)   /* 14-digit run or NULL */
     return 0;
 }
 
+/* QO: reset-trigger slots ("..._<stamp>_R") are the crash-adjacent ones and
+ * must be picked FIRST even when they fall out of the newest-N window
+ * (field QN: 108_R lost to newer DTC-event slots). */
+static int ls_is_reset_slot(const char *nm)
+{
+    const char *k = ls_stamp_key(nm), *t;
+    if (!k) return 0;
+    t = k + 14;
+    if (*t == '_') t++;
+    return (*t == 'R');
+}
+
 int ls_slot_pick(char names[64][40], int n, int out_idx[4], int max)
 {
     int picked = 0, i;
@@ -60,17 +72,20 @@ int ls_slot_pick(char names[64][40], int n, int out_idx[4], int max)
     if (max > 4) max = 4;
     memset(used, 0, sizeof(used));
     while (picked < max) {
-        int best = -1;
+        int best = -1, bp = -1;
         const char *bk = 0;
         for (i = 0; i < n; i++) {
             const char *k;
+            int p;
             if (used[i]) continue;
             k = ls_stamp_key(names[i]);
             if (!k) continue;
-            if (best < 0) { best = i; bk = k; continue; }
-            if (strcmp(k, bk) > 0) { best = i; bk = k; }
+            p = ls_is_reset_slot(names[i]);
+            if (best < 0 || p > bp || (p == bp && strcmp(k, bk) > 0)) {
+                best = i; bk = k; bp = p;
+            }
         }
-            if (best < 0) break;
+        if (best < 0) break;
         used[best] = 1;
         out_idx[picked++] = best;
     }
