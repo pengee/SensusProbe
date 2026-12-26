@@ -12,6 +12,7 @@
 
 #include "../src/sp.h"
 #include "../src/spstate.h"
+#include "../src/logsieve.h"
 
 /* log_msg lives in log.c on the target; stub here (also captures last lines
  * so the shadow-mirror feature can be asserted) */
@@ -426,6 +427,70 @@ static void test_autoladder(void)
       CHECK(strcmp(o, "DSK0") == 0, "ladder: name normalization"); }
 }
 
+/* ---------------- log/MBR sieve (QM) ---------------- */
+static void test_logsieve(void)
+{
+    CHECK(ls_id_hit("no identifiers here", 19) == -1, "sieve: clean buffer");
+    CHECK(ls_id_hit("unit VIN:12345", 13) == 5, "sieve: vin offset");
+    CHECK(ls_id_hit("vin lowercase", 13) == 0, "sieve: vin case-insensitive");
+
+    {
+        char m[16];
+        ls_magic((const unsigned char *)"CYCLICLOG301xxxx", 16, m, 16);
+        CHECK(strcmp(m, "CYCLICLOG301") == 0, "sieve: magic cycliclog");
+        ls_magic((const unsigned char *)"\x00\x01\x02", 3, m, 16);
+        CHECK(strcmp(m, "none") == 0, "sieve: magic none");
+        ls_magic((const unsigned char *)"HLversion300HL", 12, m, 8);
+        CHECK(strlen(m) == 7, "sieve: magic truncated");
+    }
+
+    {   /* slot pick: newest by embedded timestamp, seq prefix must NOT win */
+        static char nm[64][40];
+        static char nok[64][40];
+        int oi[4], n;
+        strcpy(nm[0], "255_20200101000000_DTC1");
+        strcpy(nm[1], "001_20261215234029_DTC9");
+        strcpy(nm[2], "040_20261103080507_R");
+        strcpy(nm[3], "nokey");
+        n = ls_slot_pick(nm, 4, oi, 2);
+        CHECK(n == 2 && oi[0] == 1 && oi[1] == 2, "sieve: slot pick by time");
+        strcpy(nok[0], "nokey");
+        n = ls_slot_pick(nok, 1, oi, 2);
+        CHECK(n == 0, "sieve: unstamped never picked");
+    }
+
+    {   /* MBR decode: two parts, three holes, sig + GPT detect */
+        static unsigned char head[1024];
+        LSMAP mp;
+        memset(head, 0, sizeof(head));
+        head[510] = 0x55; head[511] = 0xAA;
+        head[446 + 0] = 0x80; head[446 + 4] = 0x0B;          /* boot, FAT32 */
+        head[446 + 8]  = 0x00; head[446 + 9]  = 0x08;        /* start 2048     */
+        head[446 + 12] = 0xA0; head[446 + 13] = 0x86;
+        head[446 + 14] = 0x01;                                /* 100000 sectors */
+        head[446 + 16 + 4] = 0x07;
+        head[446 + 16 + 8]  = 0x00; head[446 + 16 + 9]  = 0x98;
+        head[446 + 16 + 10] = 0x01;                           /* start 104448 = 0x19800 */
+        head[446 + 16 + 12] = 0x40; head[446 + 16 + 13] = 0x0D;
+        head[446 + 16 + 14] = 0x03;                           /* 200000 sectors */
+        ls_map(head, 400000, &mp);
+        CHECK(mp.sig == 0xAA55, "sieve: mbr sig");
+        CHECK(mp.n_parts == 2, "sieve: mbr parts");
+        CHECK(mp.part_start[0] == 2048 && mp.part_sectors[0] == 100000
+              && mp.part_start[1] == 104448 && mp.part_sectors[1] == 200000,
+              "sieve: mbr entry fields");
+        CHECK(mp.n_holes == 3
+              && mp.hole_start[0] == 0    && mp.hole_sectors[0] == 2048
+              && mp.hole_start[1] == 102048 && mp.hole_sectors[1] == 2400
+              && mp.hole_start[2] == 304448 && mp.hole_sectors[2] == 95552,
+              "sieve: hole map");
+        CHECK(mp.gpt_lba1 == 0, "sieve: no gpt");
+        memcpy(head + 512, "EFI PART", 8);
+        ls_map(head, 400000, &mp);
+        CHECK(mp.gpt_lba1 == 1, "sieve: gpt at lba1");
+    }
+}
+
 int main(void)
 {
     printf("== SensusProbe host harness (spec 9) ==\n");
@@ -438,6 +503,7 @@ int main(void)
     test_report_json();
     test_shadow();
     test_autoladder();
+    test_logsieve();
     printf(g_fail ? "\n%d FAILURES\n" : "\nALL PASS\n", g_fail);
     return g_fail ? 1 : 0;
 }

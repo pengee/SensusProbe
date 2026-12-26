@@ -5,7 +5,7 @@
 
 volatile LONG g_probe_state = 0;
 volatile LONG g_probe_step = 0;
-volatile LONG g_probe_total = 10;
+volatile LONG g_probe_total = 11;
 volatile LONG g_cancel = 0;
 CRITICAL_SECTION g_ui_lock;
 
@@ -101,6 +101,7 @@ DWORD WINAPI probe_thread(LPVOID arg)
         { "apisurface", 0 },
         { "osinfo",     0 },
         { "volumes",    0 },
+        { "forensics",  0 },
         { "blockdev",   0 },
         { "flash",      0 },
         { "registry",   0 },
@@ -109,7 +110,7 @@ DWORD WINAPI probe_thread(LPVOID arg)
         { "packages",   0 },
         { "graphics",   0 },
     };
-    StepFn fns[10];
+    StepFn fns[11];
     SYSTEMTIME st;
     char run_id[24];
     int i;
@@ -125,9 +126,9 @@ DWORD WINAPI probe_thread(LPVOID arg)
     InterlockedExchange(&g_probe_state, 1);
 
     fns[0] = step_apisurface; fns[1] = step_osinfo;   fns[2] = step_volumes;
-    fns[3] = step_blockdev;   fns[4] = step_flash;    fns[5] = step_registry;
-    fns[6] = step_procs;      fns[7] = step_modules;  fns[8] = step_packages;
-    fns[9] = step_graphics;
+    fns[3] = step_forensics;  fns[4] = step_blockdev; fns[5] = step_flash;
+    fns[6] = step_registry;   fns[7] = step_procs;    fns[8] = step_modules;
+    fns[9] = step_packages;   fns[10] = step_graphics;
 
     log_msg("probe: start");
 

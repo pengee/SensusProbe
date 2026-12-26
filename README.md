@@ -25,11 +25,11 @@ build exe (MSVC CE7 ARM via a local WEC7 SDK toolchain checkout)
   locked `SensusProbe.exe` image fails as a misleading *"data could not be read"*. Cold-boot is
   the fallback; `SensusProbe83-QH` (fresh slot 0x83) is the pre-built no-overwrite escape lane.
 - **Store-census auto-ladder (QL+):** no cfg file needed. The app keeps its own
-  `\UH*\SensusProbe-state.txt` and advances the escalation ladder (level 0->3) one rung per
-  *completed export* - so simply opening the tile repeatedly walks the whole ladder; every risky
+  `\UH*\SensusProbe-state.txt` and advances the escalation ladder (level 0->2; QM: raw reads left the
+  ladder entirely - cfg `rd=` only) one rung per *completed export* - so simply opening the tile repeatedly walks the whole ladder; every risky
   op is preceded by a "pending" marker, and if the unit dies, the next boot automatically blames
   the pending store plus anything escalated within 5 s (async-corruption signature): two strikes
-  on a store = permanent learned skip. Level 4 (mounted-partition reads) is NEVER automatic.
+  on a store = permanent learned skip. The auto ladder stops at L2; RAW-PASS (rd=) is never automatic.
   Optional `SensusProbe-cfg.txt` (ANSI, `key=value`) stays human-owned and overrides: `level=N`
   pins the rung, `nostore=1` disables the census, `skip=NAME[,NAME]` manual store bypass,
   `autoguard=0` disables the optical/no-media guard, `auto=0` stops advancing, `reset=1` wipes
@@ -41,6 +41,19 @@ build exe (MSVC CE7 ARM via a local WEC7 SDK toolchain checkout)
   twice - the ladder's cap and learned-skip machinery exist for exactly that; `docs/field_findings_QK.md`
   has the full picture. Reboots can tear the stick FAT: `chkdsk` it on a PC after any crash
   before reusing it.
+- **Handle-type API ban (QM, hard rule):** on ANY handle returned by `OpenStore`/`OpenPartition`,
+  the generic file APIs `ReadFile`, `WriteFile`, `SetFilePointer`, `FlushFileBuffers`,
+  `GetFileInformationByHandle` are BANNED BY CONSTRUCTION - fsdmgr dispatches them into
+  `DismountStore`/`FormatStore`/`MountPartition`/`CreatePartition` (local WEC7 source,
+  `storemain.cpp:83-139`). That side door, not any platform lockdown, caused the QI/QK reboots:
+  our "read-only" `ReadFile(Part01)` was a live dismount of the eMMC. The only sanctioned raw
+  read is `DeviceIoControl(hStore, IOCTL_DISK_READ, SG_REQ)` - opt-in via cfg `rd=<STORENAME>`,
+  field order stick -> hdd -> emmc. Full post-mortem: `docs/analysis_store_dispatch_20261226.md`.
+- **Forensics step (QM, runs before the census):** bounded listing + PII-gated harvest of the
+  unit's own crash/diagnostic logs (`\HDD6`, every `\ScreenShots_log` event ring,
+  `\Windows\DumpFiles`, `DumpSettings` registry). cfg extras: `grab=PATH[,PATH...]`
+  (absolute unit paths), `grab_ids=1` (allow copies containing VIN-like tokens; default blocked).
+  So after any reboot, the next tile opening automatically collects the unit's crash artifacts.
 - **Every build needs a fresh 2-letter `sw_version`** — `tools/build_vbf.py`
   refuses reused versions and maintains `VERSIONS.md`.
 - `python tools/make_manifest.py --view <exe> --name <tile name> --appver N`

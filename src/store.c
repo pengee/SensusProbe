@@ -1,41 +1,61 @@
-/* store.c - QJ: CE7 Store Manager census - METADATA-ONLY BY DEFAULT.
+/* store.c - QM: CE7 Store Manager census. METADATA by auto; RAW = explicit ioctl pass.
  *
- * QI FIELD INCIDENT (2026-12-25): first census called OpenPartition + ReadFile
- * on mounted partitions and the IHU REBOOTED mid-census (kernel/server-side -
- * in-process SEH cannot and need not catch it). QJ therefore:
- *   1) gates every escalation behind a level from SensusProbe-cfg.txt on the
- *      stick (default level 0 = safe metadata walk), and
- *   2) logs a breadcrumb BEFORE every external call family, so if a level
- *      hard-crashes the unit, the last line of SensusProbe-run.txt names the
- *      exact call - the bisect advances by editing the stick file, no reflash.
+ * QM ROOT-CAUSE REDESIGN (2026-12-26) - both reboots were OUR bug, verified in
+ * the local WEC7 tree: fsdmgr dispatches GENERIC FILE APIs on store/partition
+ * handles into store-manager verbs (private\winceos\COREOS\storage\fsdmgr\
+ * storemain.cpp apfnSTGExternalAPIs):
+ *      ReadFile                -> STG_DismountStore   (line 86!)
+ *      WriteFile               -> STG_FormatStore     (line 87)
+ *      FlushFileBuffers        -> MountPartition
+ *      GetFileInformationByHandle -> CreatePartition
+ * and the kernel only requires SYNCHRONIZE for DismountStore (line 125), which
+ * every handle we opened had. So QI/QK's ReadFile(Part01) was a live DISMOUNT
+ * REQUEST for the whole eMMC store (SD/SD2/SD3 under nav/DiPO) -> teardown
+ * stall -> dependent-process/watchdog cascade reboot. The 0x00000000 "empty
+ * read" was the dismount request's status, not sector data.
  *
- * LEVELS (cfg key: level=N):
+ * BANNED BY CONSTRUCTION on ANY handle from OpenStore/OpenPartition:
+ *   ReadFile, WriteFile, SetFilePointer(Ex), FlushFileBuffers,
+ *   GetFileInformationByHandle - regardless of level, mount state, anything.
+ * The ONLY sanctioned raw read is the CE-native marshaled path:
+ *   DeviceIoControl(hStore, IOCTL_DISK_READ, SG_REQ)  - public\COMMON\oak\inc\
+ *   diskio.h:63; fsdmgr explicitly marshals SG_REQ for untrusted callers
+ *   (stgapi.cpp:669-688). That pass is opt-in via cfg rd=<STORENAME> and is
+ *   NEVER part of the auto ladder. Full write-up:
+ *   docs/analysis_store_dispatch_20261226.md (incident post-mortem +
+ *   retractions of the QJ/QK "raw reads are walled" conclusions).
+ *
+ * LEVELS (cfg key: level=N; default 0):
  *   0  FindFirstStore/FindNextStore walk + report store metadata   (default)
  *   1  + OpenStore + FindFirstPartition/Next (partition metadata)
- *   2  + OpenPartition + GetPartitionInfo (handle, close; no reads)
- *   3  + raw reads (head crc, 16-sector head blob, tail/GPT-backup) on
- *      UNMOUNTED partitions only
- *   4  + raw reads on MOUNTED partitions too (QI behavior - known to have
- *      rebooted the unit once; explicit opt-in only)
+ *   2  + OpenPartition + GetPartitionInfo (handle, close; NO file APIs)
+ * Auto ladder caps at 2. Levels 3/4 are retired: their behavior WAS the bug.
+ * cfg rd=NAME (e.g. rd=DSK1_) adds one RAW-PASS to that store handle via
+ * IOCTL_DISK_READ (head/MBR/GPT/hole/tail/user-area probe) when its store is
+ * opened; risk-ordered field use: DSK1 (stick control) -> DSK2 -> DSK0.
  * cfg key "nostore=1" skips the census entirely (kill-switch if even the
  * metadata walk proves fatal).
  *
  * QL AUTO-LADDER (kills the per-level car trip): the app maintains its own
  * \UH*\SensusProbe-state.txt (logic + unit tests in spstate.c) and drives the
- * ladder itself: default = levels 0..3, one completed export advances one
+ * ladder itself: default = levels 0..2, one completed export advances one
  * level per tile opening, NO cfg file needed at all. A "pending" marker is
  * written to that file BEFORE every risky op; if the unit dies, the next boot
  * blames the pending store PLUS every store escalated within 5 s of the last
- * write (the QK async-corruption signature), strikes the names, and 2 strikes
- * = permanent learned skip (report: escalation skipped_learned). cfg level=N
- * pins the level (blame/learned stay active), auto=0 stops advancing,
- * reset=1 wipes learned state. The app NEVER writes the user's cfg file.
- * Hard cap: the ladder never runs level 4 - mounted-partition reads stay
- * explicit opt-in forever.
+ * write (the QK incident signature - now fully explained by the dispatch
+ * table above), strikes the names, and 2 strikes = permanent learned skip
+ * (report: escalation skipped_learned). cfg level=N pins the level (blame/
+ * learned stay active), auto=0 stops advancing, reset=1 wipes learned state.
+ * The app NEVER writes the user's cfg file.
+ * Hard caps: the ladder stops at level 2; the RAW-PASS (rd=) is NEVER
+ * automatic - it requires an explicit cfg edit and follows the field order
+ * stick -> hdd -> emmc with the stick control cross-checked PC-side.
  *
- * HARD READ-ONLY CONTRACT regardless of level: no Mount/Dismount/Format/
- * Create/Delete/Rename/SetPartitionAttributes anywhere; partition handles are
- * only ReadFile'd - never written.
+ * HARD READ-ONLY CONTRACT regardless of level/cfg: no Mount/Dismount/Format/
+ * Create/Delete/Rename/SetPartitionAttributes anywhere - AND (QM) the banned
+ * generic-file-API list in the header note above applies to every store/
+ * partition handle; the only permitted raw call is DeviceIoControl with
+ * IOCTL_DISK_READ (read-only access enforced in the store API impl).
  *
  * AUTO-GUARD (default ON since pre-flash QK revision): stores that are
  * obviously hostile/pointless are never escalated (level>=1) even if the
@@ -57,6 +77,30 @@
 #include <string.h>
 #include <storemgr.h>
 #include "spstate.h"
+#include "logsieve.h"
+
+/* CE-native disk IOCTLs, defined locally (public\COMMON\oak\inc\diskio.h is
+ * not on our include path; values re-verified against that header 2026-12-26).
+ * IOCTL_DISK_READ: METHOD_BUFFERED + FILE_READ_ACCESS, marshaled for
+ * untrusted callers by fsdmgr (stgapi.cpp:669-688). */
+#define SP_CTL_CODE(dev, fn, method, acc) \
+    (DWORD)(((DWORD)(dev) << 16) | ((DWORD)(acc) << 14) | ((DWORD)(fn) << 2) | (DWORD)(method))
+#define SP_IOCTL_DISK_GETINFO  SP_CTL_CODE(7, 0x700, 0 /*METHOD_BUFFERED*/, 3 /*FILE_ANY*/)
+#define SP_IOCTL_DISK_READ     SP_CTL_CODE(7, 0x702, 0, 1 /*FILE_READ_ACCESS*/)
+
+typedef struct {
+    PUCHAR sb_buf;
+    DWORD  sb_len;
+} SP_SG_BUF;
+
+typedef struct {
+    DWORD  sr_start;      /* starting sector (DWORD! 32-bit sector space) */
+    DWORD  sr_num_sec;
+    DWORD  sr_num_sg;
+    DWORD  sr_status;
+    void  *sr_callback;
+    SP_SG_BUF sr_sglist[1];
+} SP_SG_REQ;
 
 typedef HANDLE (WINAPI *FN_OPENSTORE)(LPCTSTR);
 typedef HANDLE (WINAPI *FN_FINDFIRSTSTORE)(PSTOREINFO);
@@ -84,6 +128,9 @@ static char g_blamed_j[128];     /* joined blame names from this boot     */
 static char g_skip[8][24];
 static int g_skip_n = 0;
 static int g_autoguard = 1;   /* cfg autoguard=0 -> off; see header */
+static char g_rd_name[SP_NAME];   /* cfg rd=NAME: normalized store for RAW-PASS */
+static int  g_grab_ids = 0;       /* cfg grab_ids=1: allow PII-gated file copies */
+static char g_grab_spec[256];     /* cfg grab=PATH[,PATH...]: explicit harvest targets */
 
 /* level-0 metadata decides it: returns report-string reason to not escalate, or 0 */
 static const char *auto_guard_reason(unsigned __int64 sectors, DWORD bps,
@@ -96,9 +143,16 @@ static const char *auto_guard_reason(unsigned __int64 sectors, DWORD bps,
     return 0;
 }
 
-static int skip_hit(const char *dev_san)
+/* compare sanitized store name ("DSK0_") against a normalized token ("DSK0") */
+static int norm_eq(const char *dev_san)
 {
-    int i;
+    char n[SP_NAME];
+    sp_norm_name(dev_san, n, (int)sizeof(n));
+    return strncmp(n, g_rd_name, SP_NAME) == 0;
+}
+
+static int skip_hit(const char *dev_san)
+{    int i;
     for (i = 0; i < g_skip_n; i++) {
         char norm[24];
         int n = 0;
@@ -244,6 +298,22 @@ static void load_cfg(void)
                         g_store_level = -1;
                     else if (seq(eq, "autoguard") == 0)
                         g_autoguard = atoi(val) != 0;
+                    else if (seq(eq, "grab_ids") == 0)
+                        g_grab_ids = atoi(val) != 0;
+                    else if (seq(eq, "rd") == 0) {
+                        int vl = (int)strlen(val);
+                        while (vl > 0 && (val[vl-1] == '\r' || val[vl-1] == '\n'
+                               || val[vl-1] == ' ')) val[--vl] = 0;
+                        sp_norm_name(val, g_rd_name, (int)sizeof(g_rd_name));
+                    }
+                    else if (seq(eq, "grab") == 0) {
+                        int vl;
+                        while (*val == ' ') val++;
+                        vl = (int)strlen(val);
+                        while (vl > 0 && (val[vl-1] == '\r' || val[vl-1] == '\n'))
+                            val[--vl] = 0;
+                        scpy(g_grab_spec, (int)sizeof(g_grab_spec), val);
+                    }
                     else if (seq(eq, "auto") == 0)
                         g_auto_enable = atoi(val) != 0;
                     else if (seq(eq, "reset") == 0 && atoi(val) != 0)
@@ -273,9 +343,23 @@ static void load_cfg(void)
             u32s((unsigned)g_skip_n, b + strlen(b)); log_msg(b);
         }
         if (!g_autoguard) log_msg("cfg: autoguard=0 (manual mode)");
+        if (g_rd_name[0]) {
+            char b[48]; scpy(b, (int)sizeof(b), "cfg: rd=RAW-PASS ");
+            sapp(b, (int)sizeof(b), g_rd_name); log_msg(b);
+        }
         return; /* first cfg found wins */
     }
 }
+
+/* ---------------- public cfg (forensics.c shares the one stick cfg) ------- */
+
+void sp_cfg_load(void)
+{
+    static int done = 0;
+    if (!done) { done = 1; load_cfg(); }
+}
+int sp_cfg_grab_ids(void) { return g_grab_ids; }
+const char *sp_cfg_grab_spec(void) { return g_grab_spec; }
 
 /* ---------------- auto-ladder state file (QL) ----------------
  * Our own file on the stick (cfg is human-owned and NEVER written here).
@@ -366,94 +450,108 @@ static void report_part(int idx, const PPARTINFO pi, DWORD bps)
     kbuild(key, (int)sizeof(key), "part", idx, "_created_ft"); ft_ll(key, pi->ftCreated);
 }
 
-/* raw trial on an OpenPartition handle; caller guarantees level + mount state */
-static void part_raw_trial(const char *dev_san, const char *pname_san,
-                           FN_GETPARTINFO pPartInfo, HANDLE hPart,
-                           ULONGLONG sectors)
+/* QM: sanctioned CE-native raw read on a STORE handle. One SG entry,
+ * METHOD_BUFFERED marshaling done by fsdmgr. Returns 1 on success.
+ * NEVER use ReadFile/SetFilePointer on store or partition handles - see file
+ * header; that dispatch bug rebooted the unit twice (QI/QK). */
+static int sg_read(HANDLE hStore, DWORD start_sec, DWORD nsec,
+                   unsigned char *buf, DWORD *err_out)
 {
-    char key[208], msg[224];
-    unsigned char *buf;
+    SP_SG_REQ rq;
     DWORD got = 0;
+    BOOL ok;
 
-    scpy(msg, (int)sizeof(msg), "store breadcrumb: READ ");
-    lstrcpynA(msg + strlen(msg), dev_san, (int)(sizeof(msg) - strlen(msg)));
-    lstrcpynA(msg + strlen(msg), "/", (int)(sizeof(msg) - strlen(msg)));
-    lstrcpynA(msg + strlen(msg), pname_san, (int)(sizeof(msg) - strlen(msg)));
-    sp_note_pending(&g_st, "READ", dev_san, pname_san, GetTickCount());
+    memset(&rq, 0, sizeof(rq));
+    rq.sr_start   = start_sec;
+    rq.sr_num_sec = nsec;
+    rq.sr_num_sg  = 1;
+    rq.sr_callback = NULL;
+    rq.sr_sglist[0].sb_buf = buf;
+    rq.sr_sglist[0].sb_len = nsec * 512u;
+    ok = DeviceIoControl(hStore, SP_IOCTL_DISK_READ, &rq, (DWORD)sizeof(rq),
+                         buf, nsec * 512u, &got, NULL);
+    *err_out = GetLastError();
+    return ok ? 1 : 0;
+}
+
+/* One RAW-PASS on the cfg rd= store: head 16 sectors (+MBR/GPT/hole decode),
+ * tail 8 sectors, and the 3.0 user-area probe LBA. Evidence blobs go to the
+ * capture folder; the stick pass doubles as the positive control (its MBR +
+ * FAT boot sectors are cross-checkable PC-side). */
+static void raw_pass(const char *dev_san, HANDLE hStore, ULONGLONG total_sectors)
+{
+    char key[96], msg[200];
+    unsigned char *b8, *b4;
+    DWORD err = 0;
+
+    scpy(msg, (int)sizeof(msg), "store breadcrumb: RAW-PASS(IOCTL_DISK_READ) ");
+    sapp(msg, (int)sizeof(msg), dev_san);
+    sp_note_pending(&g_st, "RawPass", dev_san, "", GetTickCount());
     state_save();
     log_msg(msg);
 
-    kbuild(key, (int)sizeof(key), "raw_open_", -1, pname_san);
-    rep_ok(key, 1);
+    b8 = (unsigned char *)VirtualAlloc(NULL, 8192, MEM_COMMIT, PAGE_READWRITE);
+    b4 = (unsigned char *)VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READWRITE);
+    if (!b8 || !b4) { rep_err("rawpass_alloc", 0); if (b8) VirtualFree(b8, 0, MEM_RELEASE); if (b4) VirtualFree(b4, 0, MEM_RELEASE); return; }
 
-    if (pPartInfo) {
-        PARTINFO pi2;
-        memset(&pi2, 0, sizeof(pi2));
-        pi2.cbSize = sizeof(pi2);
-        kbuild(key, (int)sizeof(key), "raw_getinfo_", -1, pname_san);
-        rep_ok(key, pPartInfo(hPart, &pi2));
-    }
-
-    buf = (unsigned char *)VirtualAlloc(NULL, 8192, MEM_COMMIT, PAGE_READWRITE);
-    if (!buf) {
-        kbuild(key, (int)sizeof(key), "raw_alloc_", -1, pname_san);
-        rep_err(key, 0);
-        return;
-    }
-
-    if (!ReadFile(hPart, buf, 512, &got, NULL) || got != 512) {
-        kbuild(key, (int)sizeof(key), "raw_read512_", -1, pname_san);
-        rep_err(key, GetLastError());
-        VirtualFree(buf, 0, MEM_RELEASE);
-        return;
-    }
-    kbuild(key, (int)sizeof(key), "raw_head_crc_", -1, pname_san);
-    rep_hex(key, crc32_update(0, buf, 512));
-
-    {
-        DWORD total = 512;
-        int s;
-        for (s = 1; s < 16; s++) {
-            DWORD g2 = 0;
-            if (!ReadFile(hPart, buf + total, 512, &g2, NULL) || g2 != 512) break;
-            total += 512;
+    /* ---- head 16 sectors ---- */
+    if (sg_read(hStore, 0, 16, b8, &err)) {
+        kbuild(key, (int)sizeof(key), "ce_head_crc_", -1, dev_san);
+        rep_hex(key, crc32_update(0, b8, 8192));
+        kbuild(key, (int)sizeof(key), "ce_mbr_sig_", -1, dev_san);
+        rep_hex(key, (unsigned)b8[510] | ((unsigned)b8[511] << 8));
+        kbuild(key, (int)sizeof(key), "ce_gpt_lba1_", -1, dev_san);
+        rep_ok(key, memcmp(b8 + 512, "EFI PART", 8) == 0);
+        {
+            LSMAP mp;
+            int i;
+            ls_map(b8, (total_sectors > 0xFFFFFFFFull) ? 0xFFFFFFFFu
+                                                       : (unsigned)total_sectors, &mp);
+            kbuild(key, (int)sizeof(key), "ce_mbr_holes_", -1, dev_san);
+            rep_i(key, mp.n_holes);
+            for (i = 0; i < mp.n_holes; i++) {
+                kbuild(key, (int)sizeof(key), "ce_hole", i, "_start");
+                rep_ll(key, (LONGLONG)mp.hole_start[i]);
+                kbuild(key, (int)sizeof(key), "ce_hole", i, "_sectors");
+                rep_ll(key, (LONGLONG)mp.hole_sectors[i]);
+            }
         }
-        if (total > 512) {
-            kbuild(key, (int)sizeof(key), dev_san, -1, "_");
-            kbuild(key + strlen(key), (int)sizeof(key) - (int)strlen(key),
-                   pname_san, -1, "_head.bin");
-            rep_ok("blob_written_part", rep_add_file(g_report_dir, key, buf, total));
-        }
+        kbuild(key, (int)sizeof(key), dev_san, -1, "_head16.bin");
+        rep_ok("head_blob_written", rep_add_file(g_report_dir, key, b8, 8192));
+    } else {
+        kbuild(key, (int)sizeof(key), "ce_head_read_", -1, dev_san);
+        rep_err(key, err);
     }
 
-    if (sectors > 1) {
-        LARGE_INTEGER li;
-        DWORD high;
-        LONG low;
-        li.QuadPart = (LONGLONG)(sectors - 1) * 512;
-        low = (LONG)(DWORD)li.LowPart;
-        high = (DWORD)li.HighPart;
-        SetLastError(0);
-        if (SetFilePointer(hPart, low, (PLONG)&high, FILE_BEGIN) != 0xFFFFFFFF
-            || GetLastError() == 0) {
-            got = 0;
-            if (ReadFile(hPart, buf, 512, &got, NULL) && got == 512) {
-                kbuild(key, (int)sizeof(key), "raw_tail_crc_", -1, pname_san);
-                rep_hex(key, crc32_update(0, buf, 512));
-                if (memcmp(buf, "EFI PART", 8) == 0) {
-                    kbuild(key, (int)sizeof(key), "gpt_backup_at_", -1, pname_san);
-                    rep_ok(key, 1);
-                }
-            } else {
-                kbuild(key, (int)sizeof(key), "raw_tail_", -1, pname_san);
-                rep_err(key, GetLastError());
+    /* ---- tail 8 sectors (sector-space is DWORD; skip if store > 2 TiB) ---- */
+    if (total_sectors > 16 && total_sectors < 0x100000000ull) {
+        if (sg_read(hStore, (DWORD)(total_sectors - 8), 8, b4, &err)) {
+            kbuild(key, (int)sizeof(key), "ce_tail_crc_", -1, dev_san);
+            rep_hex(key, crc32_update(0, b4, 4096));
+            if (memcmp(b4, "EFI PART", 8) == 0) {
+                kbuild(key, (int)sizeof(key), "ce_gpt_backup_tail_", -1, dev_san);
+                rep_ok(key, 1);
             }
         } else {
-            kbuild(key, (int)sizeof(key), "raw_tail_seek_", -1, pname_san);
-            rep_err(key, GetLastError());
+            kbuild(key, (int)sizeof(key), "ce_tail_read_", -1, dev_san);
+            rep_err(key, err);
         }
     }
-    VirtualFree(buf, 0, MEM_RELEASE);
+
+    /* ---- 3.0 user-area probe (SensusCapture-RE constant 11763712) ---- */
+    if (total_sectors > 11763712ull + 8) {
+        if (sg_read(hStore, 11763712, 8, b4, &err)) {
+            kbuild(key, (int)sizeof(key), "ce_probe30_crc_", -1, dev_san);
+            rep_hex(key, crc32_update(0, b4, 4096));
+            kbuild(key, (int)sizeof(key), dev_san, -1, "_probe30.bin");
+            rep_ok("probe30_blob_written", rep_add_file(g_report_dir, key, b4, 4096));
+        } else {
+            kbuild(key, (int)sizeof(key), "ce_probe30_read_", -1, dev_san);
+            rep_err(key, err);
+        }
+    }
+    VirtualFree(b8, 0, MEM_RELEASE);
+    VirtualFree(b4, 0, MEM_RELEASE);
 }
 
 /* ---------------- census ---------------- */
@@ -515,7 +613,7 @@ void step_store_census(void)
         g_auto_active = 1;
         if (g_st.valid) g_store_level = g_st.level;
         if (g_store_level < 0) g_store_level = 0;
-        if (g_store_level > 3) g_store_level = 3;
+        if (g_store_level > 2) g_store_level = 2;   /* QM: metadata-only cap; raw needs rd= */
     }
 
     if (g_store_level < 0) {
@@ -534,6 +632,7 @@ void step_store_census(void)
     rep_s("storeapi_dll", hApi ? "loaded" : "absent");
     rep_i("cfg_level", g_store_level);
     rep_i("cfg_autoguard", g_autoguard);
+    rep_s("rd_target", g_rd_name[0] ? g_rd_name : "none");
     rep_s("ladder_mode", g_level_pinned ? "pinned"
                   : (g_auto_enable ? (g_auto_active ? "auto" : "manual") : "manual"));
     rep_i("state_valid", g_st.valid);
@@ -695,6 +794,12 @@ void step_store_census(void)
         if (hStore == INVALID_HANDLE_VALUE) rep_err("open_store", GetLastError());
         else rep_s("open_store", "ok");
 
+        /* QM: explicit RAW-PASS (cfg rd=NAME) - only sanctioned raw read path */
+        if (hStore != INVALID_HANDLE_VALUE && g_rd_name[0] && norm_eq(dev_san)) {
+            raw_pass(dev_san, hStore, si.snNumSectors);
+            rep_s("raw_pass_done", "ioctl_disk_read");
+        }
+
         if (hStore != INVALID_HANDLE_VALUE && pFirstPart && pNextPart) {
             PPARTINFO pi = (PPARTINFO)malloc(sizeof(PARTINFO));
             if (!pi) {
@@ -709,16 +814,16 @@ void step_store_census(void)
                 log_msg(msg);
                 hp = pFirstPart(hStore, pi);
                 while (hp != INVALID_HANDLE_VALUE) {
-                    int mounted;
-
                     w2u8(pi->szPartitionName, pname_san, (int)sizeof(pname_san));
                     san(pname_san);
                     w2u8(pi->szVolumeName, vol_san, (int)sizeof(vol_san));
-                    mounted = vol_san[0] != 0;
                     report_part(n_parts, pi, si.dwBytesPerSector);
                     n_parts++;
 
                     if (g_store_level >= 2 && pOpenPart && n_parts <= 8) {
+                        /* metadata only: GetPartitionInfo dispatches to
+                         * STG_GetPartitionInfo (READ_CONTROL, safe). NO file
+                         * APIs on this handle - banned (see header). */
                         HANDLE hPart;
                         sp_note_pending(&g_st, "OpenPartition", norm, pname_san,
                                         GetTickCount());
@@ -730,14 +835,16 @@ void step_store_census(void)
                         log_msg(msg);
                         hPart = pOpenPart(hStore, pi->szPartitionName);
                         if (hPart == INVALID_HANDLE_VALUE) {
-                            kbuild(key, (int)sizeof(key), "raw_open_", -1, pname_san);
+                            kbuild(key, (int)sizeof(key), "partopen_", -1, pname_san);
                             rep_err(key, GetLastError());
                         } else {
-                            if (g_store_level >= 3 && (!mounted || g_store_level >= 4))
-                                part_raw_trial(dev_san, pname_san, pPartInfo, hPart,
-                                               pi->snNumSectors);
-                            else
-                                rep_s("raw_read_skipped", mounted ? "mounted (level<4)" : "level<3");
+                            if (pPartInfo) {
+                                PARTINFO pi2;
+                                memset(&pi2, 0, sizeof(pi2));
+                                pi2.cbSize = sizeof(pi2);
+                                kbuild(key, (int)sizeof(key), "partinfo_", -1, pname_san);
+                                rep_ok(key, pPartInfo(hPart, &pi2));
+                            }
                             CloseHandle(hPart);
                         }
                     }
@@ -788,8 +895,9 @@ void store_ladder_summary(char *out, int n)
         }
     }
     if (g_st.complete) sapp(out, n, " - LADDER COMPLETE");
-    else if (g_auto_active && g_store_level >= 3) sapp(out, n, " - at cap (repeatable)");
+    else if (g_auto_active && g_store_level >= 2) sapp(out, n, " - at metadata cap (raw needs cfg rd=)");
     else if (g_auto_active) { sapp(out, n, " - next open: L"); u32s((unsigned)(g_store_level + 1), nb); sapp(out, n, nb); }
+    if (g_rd_name[0]) { sapp(out, n, " | rd="); sapp(out, n, g_rd_name); }
 }
 
 /* probe.c calls this after export: ok export at an auto level advances the
@@ -799,7 +907,7 @@ void store_state_finish(int ok)
 {
     if (!g_have_state) return;
     if (ok && g_auto_active) {
-        if (g_st.level < 3) g_st.level++;
+        if (g_st.level < 2) g_st.level++;   /* QM cap 2: raw never automatic */
         else g_st.complete = 1;
         g_st.strike_n = 0;
     }

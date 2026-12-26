@@ -1,5 +1,13 @@
 # Field findings — SensusProbe QJ level-0 (run 20261226-001154)
 
+> **RETRACTION BANNER (2026-12-26, QM):** the read-path conclusions of this file were
+> superseded. `ReadFile` on store-manager handles dispatches to `STG_DismountStore`
+> (verified in local WEC7 source), so the 0x57 / empty-read results below probed nothing,
+> and both reboots were our own dismount bug - not platform lockdown. See
+> `docs/analysis_store_dispatch_20261226.md` for the corrected picture. Other sections
+> (geometry, store map, level mechanics) remain valid.
+
+
 Capture: `capture/sensusprobe-20261226-001154-QJ/` — clean (10/10 steps, 3/3 verified,
 JSON valid, no crash sections). Store census at **default level 0** (metadata walk only,
 no cfg file) — the full walk took **133 ms** and is proven safe. This closes out the

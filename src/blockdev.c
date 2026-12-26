@@ -648,6 +648,50 @@ static void probe_device(const WCHAR *pfx, int index)
         }
     }
 
+    /* ============ QM CE-native codes ============
+     * The QD/QI verdicts ("all ioctls 0x57", "reads empty") used desktop-era
+     * IOCTL codes against CE-native objects - 0x57 (ERROR_INVALID_FUNCTION)
+     * meant "never heard of that code", not lockdown. Retry with the codes
+     * this platform actually speaks (public\COMMON\oak\inc\diskio.h):
+     * IOCTL_DISK_GETINFO 0x00071C00, IOCTL_DISK_READ 0x00075C08 (SG_REQ,
+     * METHOD_BUFFERED). Read-only by construction. */
+    {
+        DWORD di[6];                      /* DISK_INFO: 6 x DWORD */
+        DWORD got2 = 0;
+        memset(di, 0, sizeof(di));
+        if (DeviceIoControl(h, 0x00071C00 /* IOCTL_DISK_GETINFO */,
+                            NULL, 0, di, (DWORD)sizeof(di), &got2, NULL)) {
+            rep_ll("ce_getinfo_sectors", (LONGLONG)di[0]);
+            rep_i("ce_getinfo_bytes_per_sect", (int)di[1]);
+            rep_hex("ce_getinfo_flags", di[5]);
+        } else {
+            rep_err("ce_getinfo", GetLastError());
+        }
+    }
+    {
+        struct { DWORD start, nsec, nsg, status; void *cb;
+                 struct { unsigned char *b; DWORD l; } sg; } rq;
+        unsigned char *sb = (unsigned char *)VirtualAlloc(NULL, 4096, MEM_COMMIT,
+                                                          PAGE_READWRITE);
+        DWORD g2 = 0;
+        if (!sb) {
+            rep_err("ce_sgread_alloc", 0);
+        } else {
+            memset(&rq, 0, sizeof(rq));
+            rq.start = 0; rq.nsec = 8; rq.nsg = 1;
+            rq.sg.b = sb; rq.sg.l = 4096;
+            if (DeviceIoControl(h, 0x00075C08 /* IOCTL_DISK_READ */, &rq,
+                                (DWORD)sizeof(rq), sb, 4096, &g2, NULL)) {
+                rep_hex("ce_sgread_crc", crc32_update(0, sb, 4096));
+                rep_ok("ce_sgread_mbr_sig",
+                       sb[510] == 0x55 && sb[511] == 0xAA);
+            } else {
+                rep_err("ce_sgread", GetLastError());
+            }
+            VirtualFree(sb, 0, MEM_RELEASE);
+        }
+    }
+
     CloseHandle(h);
 }
 

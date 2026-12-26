@@ -123,8 +123,12 @@ void step_osinfo(void);
 void step_volumes(void);
 void step_blockdev(void);
 void step_store_census(void);          /* store.c (UNICODE TU) */
+void step_forensics(void);             /* forensics.c (QM log harvest) */
 void store_state_finish(int ok);       /* store.c: post-export auto-ladder */
 void store_ladder_summary(char *out, int n); /* one-line digest for tile UI */
+void sp_cfg_load(void);                /* store.c: idempotent stick-cfg parse */
+int  sp_cfg_grab_ids(void);            /* cfg grab_ids=1 */
+const char *sp_cfg_grab_spec(void);    /* cfg grab=PATH[,PATH...] */
 void step_flash(void);
 void step_registry(void);
 void step_procs(void);

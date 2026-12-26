@@ -1,5 +1,13 @@
 # Field findings — QK level-3 direct run (reboot incident, 2026-12-26)
 
+> **RETRACTION BANNER (2026-12-26, QM):** the read-path conclusions of this file were
+> superseded. `ReadFile` on store-manager handles dispatches to `STG_DismountStore`
+> (verified in local WEC7 source), so the 0x57 / empty-read results below probed nothing,
+> and both reboots were our own dismount bug - not platform lockdown. See
+> `docs/analysis_store_dispatch_20261226.md` for the corrected picture. Other sections
+> (geometry, store map, level mechanics) remain valid.
+
+
 User decision: skip the ladder, run **level=3 straight away**. Unit hard-rebooted
 mid-census again — but this time the crash lost almost nothing: the shadow mirror
 kept every completed result, so this incident is, data-wise, the most productive
