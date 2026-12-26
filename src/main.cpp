@@ -232,7 +232,7 @@ static bool Paint() {
             QFont body(QString::fromUtf8("VolvoSansGlobal Medium"));
             body.setPixelSize(30);
 
-            painter.fillRect(tile, QColor(13, 27, 42));
+            painter.fillRect(tile, QColor(0, 0, 0));
 
             painter.setFont(title);
             painter.setPen(QColor(96, 165, 250));
