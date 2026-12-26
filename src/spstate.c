@@ -303,6 +303,21 @@ void sp_note_census_done(SPSTATE *s, unsigned tick)
     s->last_tick = tick;
 }
 
+/* QU review (H): NOR-lane marker. Store-less on purpose - the nor step is
+ * gated by explicit human consent (cfg nor=1), so a death inside it is an
+ * accepted risk of that step, NOT evidence against a store. While pending_op
+ * is "NorStep", sp_apply_death counts the death but blames nobody: without
+ * this exemption, a collateral kernel death in nor.c would strike the ring
+ * stores from the census (still inside SP_BLAME_MS), learned-skip a healthy
+ * DSK0, and silently kill the rd= goal path until cfg reset=1. */
+void sp_note_nor_start(SPSTATE *s, unsigned tick)
+{
+    cpy(s->pending_op, SP_NAME, "NorStep");
+    s->pending_store[0] = 0;
+    s->pending_part[0] = 0;
+    s->last_tick = tick;
+}
+
 /* ---------------- death / blame ---------------- */
 
 static void sp_strike1(SPSTATE *s, const char *norm)
@@ -334,7 +349,10 @@ int sp_apply_death(SPSTATE *s, char blamed[SP_MAX][SP_NAME])
 {
     int nb = 0, i;
 
-    if (s->pending_op[0]) {
+    if (s->pending_op[0]
+        && strncmp(s->pending_op, "NorStep", SP_NAME) != 0) {
+        /* "NorStep" exemption: consented-risk death (see sp_note_nor_start).
+         * Death still counts, ring still resets below - only blame skipped. */
         if (s->pending_store[0]) {
             cpy(blamed[nb++], SP_NAME, s->pending_store);
         }

@@ -119,6 +119,8 @@ static int g_level_pinned = 0;   /* cfg level= present -> no auto advance */
 static DWORD g_probe_lba[8];
 static int   g_probe_n;
 static int   g_probe_tailscan;
+static char  g_cfg_probe_desc[48]; /* what probe= resolved to: tailscan |
+                                    * "lba n" | "UNKNOWN:<raw>" | "" absent  */
 static int   g_nor;            /* cfg nor=1: QT NOR lanes (nor.c) - human gate */
 static int   g_rd_done;
 static int g_auto_enable = 1;    /* cfg auto=0 -> manual mode             */
@@ -498,12 +500,24 @@ static void load_cfg(void)
                          * 'tailscan' (walk the MBR-derived OS tail in
                          * 8192-sector frame slots hunting third-party-style
                          * table headers) or up to 8 comma-separated LBAs
-                         * (4 KiB blob + header decode each). */
+                         * (4 KiB blob + header decode each).
+                         * QU review (M1): trailing space/tab defeated seqi
+                         * and the intent vanished into the LBA parse with NO
+                         * record - trim like rd= and ALWAYS report what we
+                         * understood (cfg_probe key in store_census). */
                         char *pv = val;
+                        int vl;
                         while (*pv == ' ' || *pv == '\t') pv++;
+                        vl = (int)strlen(pv);
+                        while (vl > 0 && (pv[vl-1] == ' ' || pv[vl-1] == '\t'))
+                            pv[--vl] = 0;
                         if (seqi(pv, "tailscan") == 0) {
                             g_probe_tailscan = 1;
+                            scpy(g_cfg_probe_desc, (int)sizeof(g_cfg_probe_desc),
+                                 "tailscan");
                         } else {
+                            char *pv0 = pv;    /* keep start: the LBA scan
+                                                * advances pv to the end */
                             while (*pv && g_probe_n < 8) {
                                 DWORD v = 0, dig = 0;
                                 while (*pv >= '0' && *pv <= '9') {
@@ -513,7 +527,21 @@ static void load_cfg(void)
                                 while (*pv && *pv != ',') pv++;
                                 if (*pv == ',') pv++;
                             }
+                            if (g_probe_n)
+                                { char b[32]; scpy(b, (int)sizeof(b), "lba ");
+                                  u32s((unsigned)g_probe_n, b + strlen(b));
+                                  scpy(g_cfg_probe_desc,
+                                       (int)sizeof(g_cfg_probe_desc), b); }
+                            else
+                                { char b[48]; scpy(b, (int)sizeof(b), "UNKNOWN:");
+                                  sapp(b, (int)sizeof(b), pv0);
+                                  scpy(g_cfg_probe_desc,
+                                       (int)sizeof(g_cfg_probe_desc), b); }
                         }
+                        { char b[72]; scpy(b, (int)sizeof(b), "cfg: probe=");
+                          sapp(b, (int)sizeof(b),
+                               g_cfg_probe_desc[0] ? g_cfg_probe_desc : "''");
+                          log_msg(b); }
                     }
                     eq = resume;   /* next line after this key=value */
                 } else if (!*val) break;
@@ -619,6 +647,29 @@ static void state_find_read(void)
         }
     }
     log_msg("autoladder: no state volume");
+}
+
+/* ---- QU review (H): NOR lane pending isolation (nor.c calls these) ----
+ * The nor step is consented risk (cfg nor=1). Before it runs, the ladder
+ * pending marker moves to the store-less "NorStep" and is flushed to the
+ * stick: a kernel-level death inside vendor NOR code then leaves EVIDENCE on
+ * the stick and, on next boot, sp_apply_death counts the death WITHOUT
+ * ring-blaming the innocent census stores (learned-skipping DSK0 would
+ * silence the rd= goal path until reset=1). On clean exit, pending returns
+ * to "export" so a later export-phase death keeps its normal semantics. */
+void sp_state_nor_begin(void)
+{
+    if (!g_have_state) { log_msg("nor: no state volume - pending marker skipped");
+                         return; }
+    sp_note_nor_start(&g_st, GetTickCount());
+    state_save();
+}
+
+void sp_state_nor_end(void)
+{
+    if (!g_have_state || strcmp(g_st.pending_op, "NorStep") != 0) return;
+    sp_note_census_done(&g_st, GetTickCount());
+    state_save();
 }
 
 /* ---------------- reporting ---------------- */
@@ -935,14 +986,18 @@ void step_store_census(void)
     /* unclean end? pending still set from a previous boot -> blame + strikes */
     if (g_st.valid && g_st.pending_op[0]) {
         char blamed[SP_MAX][SP_NAME];
-        int nb = sp_apply_death(&g_st, blamed);
-        int i;
+        char pop[SP_NAME];
+        int nb, i;
+        lstrcpynA(pop, g_st.pending_op, (int)sizeof(pop)); /* apply clears it */
+        nb = sp_apply_death(&g_st, blamed);
         scpy(g_blamed_j, (int)sizeof(g_blamed_j), "");
         for (i = 0; i < nb; i++) {
             if (i) sapp(g_blamed_j, (int)sizeof(g_blamed_j), ",");
             sapp(g_blamed_j, (int)sizeof(g_blamed_j), blamed[i]);
         }
-        scpy(msg, (int)sizeof(msg), "autoladder: unclean end; blamed=");
+        scpy(msg, (int)sizeof(msg), "autoladder: unclean end pending=");
+        sapp(msg, (int)sizeof(msg), pop);          /* QU: NorStep deaths are  */
+        sapp(msg, (int)sizeof(msg), "; blamed=");  /* consented - name the op */
         sapp(msg, (int)sizeof(msg), g_blamed_j[0] ? g_blamed_j : "(none)");
         log_msg(msg);
         state_save();
@@ -967,6 +1022,7 @@ void step_store_census(void)
         rep_section("store_census");
         rep_s("skipped", "cfg nostore=1");
         rep_s("cfg_found", g_cfg_found[0] ? g_cfg_found : "ABSENT");
+        rep_s("cfg_probe", g_cfg_probe_desc[0] ? g_cfg_probe_desc : "none");
         log_msg("store: skipped (cfg nostore)");
         return;
     }
@@ -979,6 +1035,7 @@ void step_store_census(void)
     rep_section("store_census");
     rep_s("storeapi_dll", hApi ? "loaded" : "absent");
     rep_s("cfg_found", g_cfg_found[0] ? g_cfg_found : "ABSENT");
+    rep_s("cfg_probe", g_cfg_probe_desc[0] ? g_cfg_probe_desc : "none");
     rep_i("cfg_level", g_store_level);
     rep_i("cfg_autoguard", g_autoguard);
     rep_s("rd_target", g_rd_name[0] ? g_rd_name : "none");

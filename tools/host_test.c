@@ -402,6 +402,36 @@ static void test_autoladder(void)
     n = sp_apply_death(&s, blamed);
     CHECK(n == 0 && s.deaths == 1, "ladder: old window not blamed");
 
+    /* QU review (H): a death while pending_op is NorStep is CONSENTED risk
+     * (cfg nor=1) - the death counts but no store may be blamed, even with
+     * ring entries inside SP_BLAME_MS. Without this, a collateral death in
+     * the NOR lanes would learned-skip a healthy DSK0 and silence rd= until
+     * reset=1 (2 strikes = permanent). */
+    sp_reset(&s);
+    CHECK(sp_parse(&s,
+          "spstate v1\nlevel=2\ndeaths=0\ncomplete=0\n"
+          "pending=NorStep\nesc=DSK0@86000\nlast_tick=86500\n") == 1,
+          "ladder: parse NorStep state");
+    n = sp_apply_death(&s, blamed);
+    CHECK(n == 0 && s.deaths == 1, "ladder: NorStep death counted, none blamed");
+    CHECK(s.strike_n == 0 && s.esc_n == 0 && !sp_learned_hit(&s, "DSK0"),
+          "ladder: NorStep leaves stores unstriked, ring reset");
+
+    /* control: the IDENTICAL trace under a store op still ring-blames DSK0 */
+    sp_reset(&s);
+    sp_parse(&s, "spstate v1\npending=OpenStore\nesc=DSK0@86000\nlast_tick=86500\n");
+    n = sp_apply_death(&s, blamed);
+    CHECK(n == 1 && strcmp(blamed[0], "DSK0") == 0,
+          "ladder: non-NorStep ring blame intact");
+
+    /* note_nor_start clears store/part even if one was pending */
+    sp_reset(&s);
+    sp_note_pending(&s, "OpenPartition", "DSK0", "P0", 100);
+    sp_note_nor_start(&s, 200);
+    CHECK(strcmp(s.pending_op, "NorStep") == 0 && !s.pending_store[0]
+          && !s.pending_part[0] && s.last_tick == 200,
+          "ladder: note_nor_start is store-less");
+
     /* escal_done keeps session coverage: pending hands off to NextStore */
     sp_reset(&s);
     sp_note_pending(&s, "OpenStore", "DSK1", "", 500);
@@ -506,18 +536,22 @@ static void test_logsieve(void)
 /* ---------------- cfg loader regression (QU) ----------------
  * Faithful mirror of the sp_cfg_load line loop in store.c (which cannot be
  * host-built: storemgr dependencies). KEEP IN SYNC with src/store.c.
+ * NOTE (review low): store.c does NOT normalize key values at parse time -
+ * sp_norm_name uppercasing happens at USE time (norm_eq on rd target compare,
+ * sp_note_pending store field); the mirror therefore compares raw, like the
+ * real parser.
  * Field bug this locks out: QP's root-fix wrote the end-of-line NUL over the
  * delimiter and continued 'eq = resume' -> landed on the NUL -> ONLY THE
  * FIRST LINE of a multi-line cfg ever parsed (4-line rd/probe/nor/grab cfg,
  * 2026-12-26 night capture 215134-QT: 'nor: disabled (cfg nor absent)'). */
 static void cfg_mirror(const char *src, char *out_rd, int *out_level,
                        int *out_nor, int *out_tailscan, char *out_grab,
-                       int *out_reset)
+                       int *out_reset, char *out_probe)
 {
     static char buf[512];
     char *eq, *val, *resume;
     lstrcpynA(buf, src, (int)sizeof(buf));
-    out_rd[0] = out_grab[0] = 0;
+    out_rd[0] = out_grab[0] = out_probe[0] = 0;
     *out_level = *out_nor = *out_tailscan = *out_reset = 0;
     for (eq = buf; *eq; ) {
         while (*eq == ' ' || *eq == '\r' || *eq == '\n' || *eq == '\t') eq++;
@@ -552,9 +586,39 @@ static void cfg_mirror(const char *src, char *out_rd, int *out_level,
                 lstrcpynA(out_grab, val, 256);
             }
             else if (_stricmp(eq, "probe") == 0) {
+                /* mirrors store.c QU-fix: trim both ends, always classify */
                 char *pv = val;
+                int vl;
                 while (*pv == ' ' || *pv == '\t') pv++;
-                if (_stricmp(pv, "tailscan") == 0) *out_tailscan = 1;
+                vl = (int)strlen(pv);
+                while (vl > 0 && (pv[vl-1] == ' ' || pv[vl-1] == '\t'))
+                    pv[--vl] = 0;
+                if (_stricmp(pv, "tailscan") == 0) {
+                    *out_tailscan = 1;
+                    lstrcpynA(out_probe, "tailscan", 48);
+                } else {
+                    int n = 0;
+                    char *pv0 = pv;            /* keep start (mirror: the LBA
+                                                * scan advances pv to the end) */
+                    while (*pv && n < 8) {
+                        DWORD v = 0, dig = 0;
+                        while (*pv >= '0' && *pv <= '9') {
+                            v = v * 10u + (DWORD)(*pv - '0'); dig++; pv++;
+                        }
+                        if (dig) n++;
+                        while (*pv && *pv != ',') pv++;
+                        if (*pv == ',') pv++;
+                    }
+                    if (n) {
+                        char t[8];
+                        lstrcpynA(out_probe, "lba ", 48);
+                        u32s((unsigned)n, t);
+                        lstrcpynA(out_probe + 4, t, 48 - 4);
+                    } else {
+                        lstrcpynA(out_probe, "UNKNOWN:", 48);
+                        lstrcpynA(out_probe + 8, pv0, 48 - 8);
+                    }
+                }
             }
             else if (_stricmp(eq, "reset") == 0)
                 *out_reset = atoi(val) != 0;
@@ -566,38 +630,57 @@ static void cfg_mirror(const char *src, char *out_rd, int *out_level,
 
 static void test_cfg_parser(void)
 {
-    char rd[24], grab[256];
+    char rd[24], grab[256], probe[48];
     int level, nor, tailscan, reset;
 
     /* the exact field file that exposed the bug (4 lines, CRLF, trailing EOL) */
     cfg_mirror("rd=DSK0_\r\nprobe=tailscan\r\nnor=1\r\n"
                "grab=\\Windows\\DRF.dll,\\SD2\\APL\\flashlite4_arm.dll\r\n",
-               rd, &level, &nor, &tailscan, grab, &reset);
+               rd, &level, &nor, &tailscan, grab, &reset, probe);
     CHECK(strcmp(rd, "DSK0") == 0 && tailscan == 1 && nor == 1
+          && strcmp(probe, "tailscan") == 0
           && strcmp(grab, "\\Windows\\DRF.dll,\\SD2\\APL\\flashlite4_arm.dll") == 0,
           "cfg: 4-line CRLF parses ALL keys (QU multi-line regression)");
 
     /* single line still works (the only shape that ever passed in field pre-fix) */
-    cfg_mirror("rd=DSK0_\r\n", rd, &level, &nor, &tailscan, grab, &reset);
-    CHECK(strcmp(rd, "DSK0") == 0 && nor == 0 && tailscan == 0 && grab[0] == 0,
+    cfg_mirror("rd=DSK0_\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe);
+    CHECK(strcmp(rd, "DSK0") == 0 && nor == 0 && tailscan == 0 && grab[0] == 0
+          && probe[0] == 0,
           "cfg: single-line unchanged");
 
     /* bare-LF and bare-CR (the Notepad-variants trap family) */
-    cfg_mirror("nor=1\nlevel=2\n", rd, &level, &nor, &tailscan, grab, &reset);
+    cfg_mirror("nor=1\nlevel=2\n", rd, &level, &nor, &tailscan, grab, &reset, probe);
     CHECK(nor == 1 && level == 2, "cfg: bare-LF multiline");
-    cfg_mirror("rd=X1\rgrab=a,b\r", rd, &level, &nor, &tailscan, grab, &reset);
+    cfg_mirror("rd=X1\rgrab=a,b\r", rd, &level, &nor, &tailscan, grab, &reset, probe);
     CHECK(strcmp(rd, "X1") == 0 && strcmp(grab, "a,b") == 0, "cfg: bare-CR multiline");
 
     /* comments, case-insensitive key, junk line before a real key
      * (NOTE: spaces INSIDE a key defeat the match by design - ' NOR ' is
      * not 'nor'; only value whitespace is trimmed) */
     cfg_mirror("# note\r\nNOR=1\r\nhello world\r\nreset=1\r\n",
-               rd, &level, &nor, &tailscan, grab, &reset);
+               rd, &level, &nor, &tailscan, grab, &reset, probe);
     CHECK(nor == 1 && reset == 1, "cfg: comments/junk/case survive");
 
     /* missing trailing EOL on last line */
-    cfg_mirror("level=1\nnor=1", rd, &level, &nor, &tailscan, grab, &reset);
+    cfg_mirror("level=1\nnor=1", rd, &level, &nor, &tailscan, grab, &reset, probe);
     CHECK(level == 1 && nor == 1, "cfg: last line without EOL");
+
+    /* QU review M1: trailing space/tab on probe= silently vanished (QN-tab
+     * class re-imported). Must trim like rd= AND record the intent. */
+    cfg_mirror("probe=tailscan \t\r\nlevel=1\r\n",
+               rd, &level, &nor, &tailscan, grab, &reset, probe);
+    CHECK(tailscan == 1 && strcmp(probe, "tailscan") == 0,
+          "cfg: probe=tailscan trailing ws/tab trimmed (M1)");
+    cfg_mirror("probe=  tailscan\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe);
+    CHECK(tailscan == 1 && strcmp(probe, "tailscan") == 0,
+          "cfg: probe= leading ws still trimmed");
+
+    /* unknown probe value: LBA parse yields nothing -> recorded, never lost */
+    cfg_mirror("probe=banana\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe);
+    CHECK(tailscan == 0 && strcmp(probe, "UNKNOWN:banana") == 0,
+          "cfg: unknown probe value recorded (M1)");
+    cfg_mirror("probe=100,200,300\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe);
+    CHECK(tailscan == 0 && strcmp(probe, "lba 3") == 0, "cfg: probe LBA list counted");
 }
 
 int main(void)

@@ -132,6 +132,9 @@ const char *sp_cfg_grab_spec(void);    /* cfg grab=PATH[,PATH...] */
 void step_flash(void);
 void step_nor(void);                 /* nor.c: QT NOR lanes (cfg nor=1) */
 int  sp_cfg_nor(void);               /* cfg nor=1 */
+void sp_state_nor_begin(void);       /* store.c: pending "NorStep" (ring-blame
+                                      * exempt) + state flush; nor.c entry */
+void sp_state_nor_end(void);         /* back to pending "export" on clean exit */
 void step_registry(void);
 void step_procs(void);
 void step_modules(void);

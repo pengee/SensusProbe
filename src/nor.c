@@ -33,18 +33,40 @@
  *
  * PII: NOR blobs are stick-private (same class as raw eMMC blobs); the 64-byte
  * head hex echoes into the inventory ONLY through the VIN sieve (ls_id_hit ->
- * "redacted"), mirroring the forensics magic gate. */
+ * "redacted"), mirroring the forensics magic gate.
+ *
+ * QU review (operator, 2026-12-27) applied:
+ *  S1  seek-fail branch must advance off (frozen off = infinite zero-fill
+ *      past the allocation once cap stalls at NOR_CAP) + alloc-stall break +
+ *      16-consecutive-failure breaker so a dead device exits fast with bad=.
+ *  H   step wrapped in rep_shadow + store-less pending "NorStep" (ring-blame
+ *      exempt in spstate): a death here is CONSENTED risk (nor=1) and must
+ *      not learned-skip innocent census stores - that chain would silence
+ *      the rd=DSK0 goal path until reset=1.
+ *  M2  report keys use BK_KEYNUM (areaIdx*100000+slot): the old
+ *      areaIdx*256+(slot&0xFF) aliased slot 256+m of area n onto area n+1.
+ *  M3  NOR_BUDGET session cap shared by all blob lanes (house doctrine:
+ *      forensics 6 MiB/12 files; g_files[64] budget math). */
 #include "sp.h"
 #include "logsieve.h"
 #include <stdlib.h>
 #include <string.h>
 
-#define NOR_CAP      (32u * 1024u * 1024u)   /* raw device ceiling guard      */
+#define NOR_CAP      (32u * 1024u * 1024u)   /* per-device raw ceiling guard  */
+#define NOR_BUDGET   (64u * 1024u * 1024u)   /* session blob budget, ALL lanes*/
 #define NOR_PAGE     4096u
 #define BK_MAX_AREAS 64
 #define BK_SLOTS_CAP 4096                     /* absurd-slot-count guard      */
 #define BK_KEY_CAP   (4u * 1024u * 1024u)    /* per-key dump cap             */
-#define BK_BLOB_MAX  48                       /* exported key files (of 64)  */
+#define BK_BLOB_MAX  40                       /* + 2 raw + ~12 forensics + 6  */
+                                              /*   cfggrab stays under 64     */
+#define BK_FAIL_STREAK 16                     /* consecutive seek/read fails   */
+
+/* collision-free per-key report number (M2): slots may reach BK_SLOTS_CAP   */
+#define BK_KEYNUM(a, s)  ((a) * 100000 + (int)(s))
+
+static unsigned long g_nor_left = NOR_BUDGET;  /* decremented per blob byte   */
+static int g_nor_bk_overflag;                  /* report over-budget once     */
 
 /* house helpers (per-file statics, same contract as store.c/forensics.c:
  * lstrcpyn here = sp_lcpA = truncating copy, cch = remaining capacity) */
@@ -73,6 +95,7 @@ static void dump_raw_device(LPCWSTR dev, const char *tag, const char *blob)
     size_t cap = 1u << 20, len = 0;
     DWORD got, off = 0, total, bad = 0, firsterr = 0, firsterr_off = 0;
     unsigned long crc = 0;
+    int streak = 0;
     char key[40], msg[72];
 
     h = CreateFileW(dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -112,9 +135,23 @@ static void dump_raw_device(LPCWSTR dev, const char *tag, const char *blob)
             rep_ok(key, 1);
             break;
         }
+        if (g_nor_left < NOR_PAGE) {          /* M3: session blob budget spent */
+            kbuild(key, (int)sizeof(key), "ce_nor_", -1, tag);
+            sp_cat(key, (int)sizeof(key), "_over_budget_at");
+            rep_ll(key, (LONGLONG)off);
+            break;
+        }
         if (len + NOR_PAGE > cap) {
             size_t ncap = cap * 2;
             if (ncap > NOR_CAP) ncap = NOR_CAP;
+            if (ncap <= cap) {                /* S1: allocation stalled - the
+                                               * realloc(NOR_CAP) no-op must
+                                               * never be re-entered writing */
+                kbuild(key, (int)sizeof(key), "ce_nor_", -1, tag);
+                sp_cat(key, (int)sizeof(key), "_alloc_stalled_at");
+                rep_ll(key, (LONGLONG)len);
+                break;
+            }
             grown = (unsigned char *)realloc(buf, ncap);
             if (!grown) {                     /* keep what we have */
                 kbuild(key, (int)sizeof(key), "ce_nor_", -1, tag);
@@ -126,8 +163,14 @@ static void dump_raw_device(LPCWSTR dev, const char *tag, const char *blob)
         }
         if (SetFilePointer(h, (LONG)off, NULL, FILE_BEGIN)
             == INVALID_SET_FILE_POINTER && GetLastError() != 0) {
+            /* S1 (showstopper): QT left off frozen here - the same failing
+             * seek retried forever, appending 4 KiB each pass, scribbling
+             * past the allocation once cap stalled at NOR_CAP. A persistent
+             * seek rejection consumes its page exactly like a read failure. */
             if (!firsterr) { firsterr = GetLastError(); firsterr_off = off; }
             memset(buf + len, 0, NOR_PAGE); len += NOR_PAGE; bad++;
+            off += NOR_PAGE; g_nor_left -= NOR_PAGE; streak++;
+            if (streak >= BK_FAIL_STREAK) goto stalled;
             continue;
         }
         got = 0;
@@ -135,12 +178,15 @@ static void dump_raw_device(LPCWSTR dev, const char *tag, const char *blob)
             if (!firsterr) { firsterr = GetLastError(); firsterr_off = off; }
             if (!total) break;                /* EOF-as-error on unknown size */
             memset(buf + len, 0, NOR_PAGE); len += NOR_PAGE; bad++;
-            off += NOR_PAGE;
+            off += NOR_PAGE; g_nor_left -= NOR_PAGE; streak++;
+            if (streak >= BK_FAIL_STREAK) goto stalled;
             continue;
         }
+        streak = 0;
         if (got == 0) break;                  /* clean EOF */
         len += got;
         off += got;
+        g_nor_left -= (got < g_nor_left) ? got : g_nor_left;
         if ((off & 0x3FFFFFu) == 0) {
             scpy(msg, (int)sizeof(msg), "nor: ");
             catA(msg, (int)sizeof(msg), tag);
@@ -149,6 +195,14 @@ static void dump_raw_device(LPCWSTR dev, const char *tag, const char *blob)
             log_msg(msg);
         }
     }
+    goto dump_done;
+stalled:
+    {   /* S1: dead device yields bad=/firsterr quickly, not 8k zero pages */
+        kbuild(key, (int)sizeof(key), "ce_nor_", -1, tag);
+        sp_cat(key, (int)sizeof(key), "_stalled_at");
+        rep_ll(key, (LONGLONG)off);
+    }
+dump_done:
     CloseHandle(h);
 
     crc = crc32_update(0, buf, len);
@@ -261,14 +315,15 @@ static void bk_dump_key(int areaIdx, unsigned char areaId, unsigned long slot,
     unsigned long sz = 0;
     unsigned char *buf;
     char fname[96], key[40], logl[96];
-    int r;
+    char nm[80];                              /* scrubbed name (rep AND log) */
+    int r, i;
 
     if (*dumped >= BK_BLOB_MAX) return;
     memset(obj, 0, sizeof(obj));
     bk_Ctor(obj);
     r = bk_OpenKey(obj, name);
     if (r != 1) {
-        kbuild(key, (int)sizeof(key), "ce_nor_k", areaIdx * 256 + (int)(slot & 0xFF),
+        kbuild(key, (int)sizeof(key), "ce_nor_k", BK_KEYNUM(areaIdx, slot),
                "_openfail");
         rep_i(key, r);
         bk_Dtor(obj);
@@ -277,12 +332,31 @@ static void bk_dump_key(int areaIdx, unsigned char areaId, unsigned long slot,
     }
     bk_GetSize(obj, &sz);
     if (sz == 0 || sz > BK_KEY_CAP) {
-        kbuild(key, (int)sizeof(key), "ce_nor_k", areaIdx * 256 + (int)(slot & 0xFF),
+        kbuild(key, (int)sizeof(key), "ce_nor_k", BK_KEYNUM(areaIdx, slot),
                "_skipsize");
         rep_ll(key, (LONGLONG)sz);
         bk_CloseKey(obj); bk_Dtor(obj);
         return;
     }
+    if (sz > g_nor_left) {                    /* M3: budget spent -> stop keys */
+        kbuild(key, (int)sizeof(key), "ce_nor_k", BK_KEYNUM(areaIdx, slot),
+               "_skipbudget");
+        rep_ll(key, (LONGLONG)sz);
+        if (!g_nor_bk_overflag) {
+            g_nor_bk_overflag = 1;
+            rep_s("ce_nor_bk_over_budget", "keys_stopped");
+        }
+        bk_CloseKey(obj); bk_Dtor(obj);
+        return;
+    }
+    /* scrub the name ONCE: control chars -> '_', whole name redacted if it
+     * itself carries a VIN-like token (ls_id_hit works on any byte blob).
+     * QU review (low): the log line uses this scrubbed form too - the stick
+     * log must not echo raw names either. */
+    lstrcpynA(nm, name, (int)sizeof(nm) - 1);
+    for (i = 0; nm[i]; i++) if ((unsigned char)nm[i] < 32) nm[i] = '_';
+    if (ls_id_hit(name, (int)strlen(name)) >= 0) nm[0] = 0;
+
     buf = (unsigned char *)malloc(sz);
     if (!buf) { bk_CloseKey(obj); bk_Dtor(obj); (*failed)++; return; }
     bk_Seek(obj, 0);
@@ -290,52 +364,46 @@ static void bk_dump_key(int areaIdx, unsigned char areaId, unsigned long slot,
         char san[32];
         san[0] = 0; bk_san(name, san, (int)sizeof(san));
         scpy(fname, (int)sizeof(fname), "nor_bak_a");
-        { char nb[4]; nb[3] = 0; nb[2] = 0; u32s((unsigned)areaId, nb);
-          nb[2] = 0; if (areaId < 10) { memmove(nb + 1, nb, 3); nb[0] = '0'; }
+        { char nb[8]; nb[1] = 0; u32s((unsigned)areaId, nb);
+          if (areaId < 10 && nb[1] == 0)     /* zero-pad to 2 digits; ids are */
+            { memmove(nb + 1, nb, 4); nb[0] = '0'; }  /* small - buffer allows 3 */
           catA(fname, (int)sizeof(fname), nb); }
         catA(fname, (int)sizeof(fname), "_");
         catA(fname, (int)sizeof(fname), san);
 
-        kbuild(key, (int)sizeof(key), "ce_nor_k", areaIdx * 256 + (int)(slot & 0xFF),
+        kbuild(key, (int)sizeof(key), "ce_nor_k", BK_KEYNUM(areaIdx, slot),
                "_size");  rep_ll(key, (LONGLONG)sz);
-        kbuild(key, (int)sizeof(key), "ce_nor_k", areaIdx * 256 + (int)(slot & 0xFF),
+        kbuild(key, (int)sizeof(key), "ce_nor_k", BK_KEYNUM(areaIdx, slot),
                "_crc");   rep_hex(key, crc32_update(0, buf, sz));
-        {   /* key name is metadata - log it, but never through a PII sieve-hit
-             * echo: strip control chars, and redact if the NAME itself carries
-             * a VIN-like token (ls_id_hit works on any byte blob). */
-            char nm[80]; int i;
-            lstrcpynA(nm, name, (int)sizeof(nm) - 1);
-            for (i = 0; nm[i]; i++) if ((unsigned char)nm[i] < 32) nm[i] = '_';
-            if (ls_id_hit(name, (int)strlen(name)) >= 0) nm[0] = 0;
-            kbuild(key, (int)sizeof(key), "ce_nor_k",
-                   areaIdx * 256 + (int)(slot & 0xFF), "_name");
-            rep_s(key, nm[0] ? nm : "redacted");
-        }
+        kbuild(key, (int)sizeof(key), "ce_nor_k", BK_KEYNUM(areaIdx, slot),
+               "_name");
+        rep_s(key, nm[0] ? nm : "redacted");
         if (ls_id_hit((const char *)buf, (int)sz) < 0) {
             Buf hb; buf_init(&hb);
             buf_hex(&hb, buf, (int)(sz < 48 ? sz : 48));
-            kbuild(key, (int)sizeof(key), "ce_nor_k",
-                   areaIdx * 256 + (int)(slot & 0xFF), "_head");
+            kbuild(key, (int)sizeof(key), "ce_nor_k", BK_KEYNUM(areaIdx, slot),
+                   "_head");
             rep_s(key, hb.p ? hb.p : "");
             buf_free(&hb);
         } else {
-            kbuild(key, (int)sizeof(key), "ce_nor_k",
-                   areaIdx * 256 + (int)(slot & 0xFF), "_head");
+            kbuild(key, (int)sizeof(key), "ce_nor_k", BK_KEYNUM(areaIdx, slot),
+                   "_head");
             rep_s(key, "redacted");
         }
-        kbuild(key, (int)sizeof(key), "ce_nor_k", areaIdx * 256 + (int)(slot & 0xFF),
+        kbuild(key, (int)sizeof(key), "ce_nor_k", BK_KEYNUM(areaIdx, slot),
                "_blob_written");
         rep_ok(key, rep_add_file(g_report_dir, fname, buf, sz));
         (*dumped)++;
         *bytes_out += sz;
+        g_nor_left -= sz;
         scpy(logl, (int)sizeof(logl), "nor: bk area ");
         { char nb[8]; u32s(areaId, nb); catA(logl, (int)sizeof(logl), nb); }
         catA(logl, (int)sizeof(logl), " key '");
-        catA(logl, (int)sizeof(logl), name);
+        catA(logl, (int)sizeof(logl), nm[0] ? nm : "redacted");
         catA(logl, (int)sizeof(logl), "' ok");
         log_msg(logl);
     } else {
-        kbuild(key, (int)sizeof(key), "ce_nor_k", areaIdx * 256 + (int)(slot & 0xFF),
+        kbuild(key, (int)sizeof(key), "ce_nor_k", BK_KEYNUM(areaIdx, slot),
                "_readfail");
         rep_i(key, 1);
         (*failed)++;
@@ -380,13 +448,13 @@ static void lane_backupdata(void)
     BK_RESOLVE(bk_Read,        BK_READ,         pfn_read)
     BK_RESOLVE(bk_CloseKey,    BK_CLOSEKEY,     pfn_closekey)
     if (!b || g_bk_symmiss_n) { rep_i("ce_nor_bk_symbols_missing", g_bk_symmiss_n);
-                                return; }
+                                FreeLibrary(hBk); return; }
     rep_ok("ce_nor_bk_symbols", 1);
 
     proxy = bk_Instance();
     kbuild(key, (int)sizeof(key), "ce_nor_bk_proxy", -1, NULL);
     rep_ok(key, proxy != NULL);
-    if (!proxy) return;
+    if (!proxy) { FreeLibrary(hBk); return; }
 
     for (a = 0; a < BK_MAX_AREAS; a++) {
         void *mgr = bk_GetAreaMgr(proxy, (unsigned char)a);
@@ -411,6 +479,9 @@ static void lane_backupdata(void)
     rep_i("ce_nor_bk_dumped", dumped);
     rep_i("ce_nor_bk_failed", failed);
     rep_ll("ce_nor_bk_bytes", (LONGLONG)bytes);
+    FreeLibrary(hBk);                         /* QU review (low): tidy; the
+                                               * next step must not inherit a
+                                               * vendor mapping by accident */
 }
 
 /* ---------------- lane C: FMD/FTD open-record (no ioctls ever) ---------------- */
@@ -433,6 +504,14 @@ void step_nor(void)
 {
     if (!sp_cfg_nor()) { log_msg("nor: disabled (cfg nor absent)"); return; }
     log_msg("nor: lanes start (consent gate open)");
+    /* QU review (H): this is the riskiest code in the build (first in-process
+     * vendor-DLL calls). Shadow the sections so a kernel-level death keeps
+     * the run's data, and move the ladder's pending marker to the store-less
+     * "NorStep": a death here is CONSENTED (cfg nor=1) - it must count as a
+     * death but must never ring-blame innocent census stores into learned
+     * skip, which would silence the rd= goal path until reset=1. */
+    sp_state_nor_begin();
+    rep_shadow(1);
     rep_section("nor");
 
     dump_raw_device(L"DRF1:", "drf1", "nor_drf1.bin");   /* backup-area raw   */
@@ -441,5 +520,7 @@ void step_nor(void)
     open_record(L"FMD1:", "fmd1");
     open_record(L"FTD1:", "ftd1");
 
+    rep_shadow(0);
+    sp_state_nor_end();
     log_msg("nor: lanes done");
 }

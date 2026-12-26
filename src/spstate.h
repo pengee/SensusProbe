@@ -34,10 +34,13 @@ void sp_note_pending(SPSTATE *s, const char *op, const char *store,
                      const char *part, unsigned tick);
 void sp_note_census_done(SPSTATE *s, unsigned tick);
 void sp_note_escal_done(SPSTATE *s, const char *store, unsigned tick);
+void sp_note_nor_start(SPSTATE *s, unsigned tick);  /* consented-risk marker */
 
 /* unclean end detected at boot: blame = pending store (if any) + every ring
  * store completed within SP_BLAME_MS of last_tick. strike+1 each, promote to
- * learned at 2. Returns number blamed, fills blamed[] (normalized names). */
+ * learned at 2. Returns number blamed, fills blamed[] (normalized names).
+ * EXEMPTION: pending_op "NorStep" (cfg nor=1 consented risk) counts the
+ * death but blames no store. */
 int  sp_apply_death(SPSTATE *s, char blamed[SP_MAX][SP_NAME]);
 
 int  sp_learned_hit(const SPSTATE *s, const char *store);   /* normalizes  */
