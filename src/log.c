@@ -62,8 +62,15 @@ void log_open(const WCHAR *exe_path)
 
 void log_msg(const char *s)
 {
-    write_line(g_hlog_car, s);
-    write_line(g_hlog_usb, s);
+    char sv[384];   /* QP: sanitize control chars - a value with an embedded
+                     * newline must not forge a timestamped log line (field
+                     * QO: rd value echoed "GRAB_IDS=1" as a bare line) */
+    int i;
+    lstrcpynA(sv, s ? s : "", (int)sizeof(sv));
+    for (i = 0; sv[i]; i++)
+        if ((unsigned char)sv[i] < 0x20 || sv[i] == 0x7F) sv[i] = '.';
+    write_line(g_hlog_car, sv);
+    write_line(g_hlog_usb, sv);
 }
 
 void log_close(void)

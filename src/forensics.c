@@ -57,8 +57,33 @@ static const char *kWant[] = {
 
 static unsigned g_fg_bytes   = 0;
 static int g_fg_grabbed = 0, g_fg_blocked = 0, g_fg_listed = 0, g_fg_eidx = 0;
-static char g_fg_seen[FG_MAX_FILES + 16][96];
+/* QP rev3 review: dedup keys on the REAL uppercase unit path, not the
+ * display 'san' - ring_probe and the \HDD6 recursion build different san
+ * strings for the same physical file, so san-keyed dedup missed them and
+ * the same file could be copied twice (burning slots + byte budget). */
+static char g_fg_seen[FG_MAX_FILES + 16][MAX_PATH * 2];
 static int  g_fg_seen_n = 0;
+
+/* one dedup record per physical path (CE paths are case-insensitive).
+ * ASCII-only fold: low byte of the WCHAR, '?' for anything above 0xFF -
+ * never w2u/UTF-8 here, multi-byte output would desync the key length. */
+static int seen_path(const WCHAR *pathw)
+{
+    char k[MAX_PATH * 2];
+    int i = 0;
+    WCHAR w;
+    while (i < (int)sizeof(k) - 1 && (w = pathw[i]) != 0) {
+        char c = (w < 0x100) ? (char)w : '?';
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+        k[i++] = c;
+    }
+    k[i] = 0;
+    for (i = 0; i < g_fg_seen_n; i++)
+        if (strcmp(g_fg_seen[i], k) == 0) return 1;
+    if (g_fg_seen_n < (int)(sizeof(g_fg_seen) / sizeof(g_fg_seen[0])))
+        lstrcpynA(g_fg_seen[g_fg_seen_n++], k, (int)sizeof(g_fg_seen[0]));
+    return 0;
+}
 
 static void san_copy(char *d, int n, const char *s)
 {
@@ -66,20 +91,6 @@ static void san_copy(char *d, int n, const char *s)
     lstrcpynA(d, s, n);
     for (i = 0; d[i]; i++)
         if (d[i] == ':' || d[i] == '\\' || d[i] == '/' || d[i] == ' ') d[i] = '_';
-}
-
-static int already_seen(const char *san)
-{
-    int i;
-    for (i = 0; i < g_fg_seen_n; i++)
-        if (strcmp(g_fg_seen[i], san) == 0) return 1;
-    return 0;
-}
-
-static void mark_seen(const char *san)
-{
-    if (g_fg_seen_n < (int)(sizeof(g_fg_seen) / sizeof(g_fg_seen[0])))
-        lstrcpynA(g_fg_seen[g_fg_seen_n++], san, 96);
 }
 
 static void upper_a(const WCHAR *w, char *d, int n)
@@ -104,10 +115,10 @@ static int name_wanted(const WCHAR *name)
 static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
                      FILETIME ft, int forced)
 {
-    static int g_fg_attempt;   /* QN: unique key per attempt, incl. failures
-                                * (old gi=grabbed+blocked made every open
-                                * failure overwrite g0_*) */
-    int gi = g_fg_attempt;
+    static int g_fg_attempt;   /* QN: unique key per RECORDED attempt, incl.
+                                * failures (old gi=grabbed+blocked made every
+                                * open failure overwrite g0_*) */
+    int gi;
     char key[24], act[48], mag[16];
     HANDLE h;
     unsigned char *buf;
@@ -115,14 +126,17 @@ static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
     int hit;
 
     (void)forced;
+    /* QP rev3 review: dedup FIRST (real path, not display san) and consume
+     * an index only when a record is actually written - duplicates used to
+     * burn FG_MAX_FILES slots with no output. */
+    if (seen_path(pathw)) return;
+    gi = g_fg_attempt;
     if (gi >= FG_MAX_FILES) return;
     g_fg_attempt++;
-    if (already_seen(san)) return;
     kbuild(key, (int)sizeof(key), "g", gi, "_path");   rep_s(key, san);
     kbuild(key, (int)sizeof(key), "g", gi, "_bytes");  rep_ll(key, (LONGLONG)size);
     kbuild(key, (int)sizeof(key), "g", gi, "_ft");
     rep_ll(key, ((LONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
-    mark_seen(san);
 
     if (size == 0 || size > 0xFFFFFFFFull) {
         kbuild(key, (int)sizeof(key), "g", gi, "_action"); rep_s(key, "skipped_size");
@@ -149,14 +163,20 @@ static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
                     NULL, OPEN_EXISTING,
                     FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
-        DWORD e1 = GetLastError(), e2;
+        DWORD e1 = GetLastError(), e2, e2err;
         kbuild(key, (int)sizeof(key), "g", gi, "_action");
         rep_err(key, e1);
         e2 = GetFileAttributesW(pathw);
+        e2err = GetLastError();   /* save NOW: rep_hex etc. clobber LastError */
         kbuild(key, (int)sizeof(key), "g", gi, "_stat");
         rep_hex(key, e2);            /* INVALID(0xFFFFFFFF)+err => path layer */
-        if (e2 == INVALID_FILE_ATTRIBUTES)
-            rep_err("fg_stat_lasterr", GetLastError());
+        if (e2 == INVALID_FILE_ATTRIBUTES) {
+            /* QP rev3 review: was a FIXED key (overwrites across attempts)
+             * AND read GetLastError() after rep_hex had already clobbered
+             * it - both fixed: per-attempt key, saved errno. */
+            kbuild(key, (int)sizeof(key), "g", gi, "_staterr");
+            rep_err(key, e2err);
+        }
         free(buf);
         return;
     }
@@ -221,13 +241,42 @@ static void record_entry(const WCHAR *dirw, const WIN32_FIND_DATAW *fd)
     (void)dirw;
 }
 
-/* bounded directory listing with whitelist grabs; depth = recursion left */
-static void scan_dir(const WCHAR *dirw, const char *sanbase, int depth)
+/* true if any path component of p is "ScreenShots_log" (case-insensitive) */
+static int path_in_ring(const WCHAR *p)
+{
+    static const WCHAR ring[] = L"screenshots_log";
+    int r = 0;
+    for (; *p; p++) {
+        WCHAR c = *p;
+        if (c >= L'A' && c <= L'Z') c = (WCHAR)(c + 32);
+        if (c == ring[r]) {
+            r++;
+            if (!ring[r]) {
+                WCHAR nx = p[1];
+                if (nx == 0 || nx == L'\\' || nx == L'/') return 1;
+                r = 0;              /* prefix only (e.g. screenshots_logX) */
+            }
+        } else {
+            r = 0;
+            if (c == ring[0]) r = 1; /* restart on possible match start */
+        }
+    }
+    return 0;
+}
+
+/* bounded directory listing with whitelist grabs; depth = recursion left.
+ * ring_owned=1 (QP rev3 review): this is the generic top-level walk - it
+ * must NOT grab inside ScreenShots_log, whose picks belong to ring_probe
+ * (ls_slot_pick prioritizes _R slots); listing still happens. ring_probe's
+ * own calls pass 0. Physical double-copies were the other half of the bug
+ * and are now impossible via seen_path(). */
+static void scan_dir(const WCHAR *dirw, const char *sanbase, int depth, int ring_owned)
 {
     WCHAR pat[MAX_PATH * 2 + 8];
     WIN32_FIND_DATAW fd;
     HANDLE h;
     int n = 0, sub = 0;
+    int dir_is_ring = ring_owned && path_in_ring(dirw);
 
     lstrcpynW(pat, dirw, MAX_PATH * 2);
     wcatW(pat, MAX_PATH * 2 + 8, L"\\*");
@@ -250,7 +299,7 @@ static void scan_dir(const WCHAR *dirw, const char *sanbase, int depth)
                 scpy(subsan, (int)sizeof(subsan), sanbase);
                 sapp(subsan, (int)sizeof(subsan), "/");
                 sapp(subsan, (int)sizeof(subsan), nm);
-                scan_dir(subw, subsan, depth - 1);
+                scan_dir(subw, subsan, depth - 1, ring_owned);
                 sub++;
             }
         } else if (name_wanted(fd.cFileName)) {
@@ -259,6 +308,14 @@ static void scan_dir(const WCHAR *dirw, const char *sanbase, int depth)
             lstrcpynW(pathw, dirw, MAX_PATH * 2);
             wcatW(pathw, MAX_PATH * 2, L"\\");
             wcatW(pathw, MAX_PATH * 2, fd.cFileName);
+            /* QP rev3 review: inside ScreenShots_log, grabbing is
+             * ring_probe's job (ls_slot_pick prioritizes _R crash slots).
+             * The recursion still LISTS everything (metadata survives a
+             * blocked/over-budget ring) but no longer grabs un-prioritized
+             * slots - that could consume the shared FG_MAX_FILES budget
+             * before DumpFiles ran. ring_probe runs before this scan and
+             * already recorded ring-root + its picked slots. */
+            if (dir_is_ring) continue;
             w2u(fd.cFileName, nm, (int)sizeof(nm));
             scpy(san, (int)sizeof(san), sanbase);
             sapp(san, (int)sizeof(san), "/");
@@ -296,7 +353,7 @@ static void ring_probe(const WCHAR *vroot, const char *tag)
         char san[140];
         scpy(san, (int)sizeof(san), tag);
         sapp(san, (int)sizeof(san), "/ringroot");
-        scan_dir(dirw, san, 0);
+        scan_dir(dirw, san, 0, 0);
     }
 
     wcatW(dirw, MAX_PATH * 2, L"\\*");
@@ -323,7 +380,7 @@ static void ring_probe(const WCHAR *vroot, const char *tag)
         scpy(san, (int)sizeof(san), tag);
         sapp(san, (int)sizeof(san), "/");
         sapp(san, (int)sizeof(san), names[out_idx[i]]);
-        scan_dir(sw, san, 0);
+        scan_dir(sw, san, 0, 0);
     }
 }
 
@@ -456,10 +513,12 @@ void step_forensics(void)
         FindClose(h);
     }
 
-    /* never-walked candidates: suspected logging volume + crash-dump dirs */
-    scan_dir(L"\\HDD6", "HDD6", 1);
-    scan_dir(L"\\Windows\\DumpFiles", "DumpFiles", 0);
-    scan_dir(L"\\", "root", 0);
+    /* never-walked candidates: suspected logging volume + crash-dump dirs.
+     * QP rev3: ring_owned=1 - this generic walk lists rings but never
+     * grabs there (ring_probe already took the prioritized picks). */
+    scan_dir(L"\\HDD6", "HDD6", 1, 1);
+    scan_dir(L"\\Windows\\DumpFiles", "DumpFiles", 0, 1);
+    scan_dir(L"\\", "root", 0, 1);
 
     dump_settings();
 

@@ -238,7 +238,7 @@ static bool Paint() {
             painter.setPen(QColor(96, 165, 250));
             painter.drawText(QPoint(24, top + HEADER_HEIGHT + 18),
                              QString::fromUtf8("SensusProbe"));
-            painter.drawText(QRect(0, top + HEADER_HEIGHT - 6, SCREEN_WIDTH, 40),
+            painter.drawText(QRect(0, top + HEADER_HEIGHT - 6, SCREEN_WIDTH - 20, 40),
                              Qt::AlignRight,
                              QString::fromUtf8("v" SPROBE_SW_VERSION));
 

@@ -115,10 +115,27 @@ static void kv_head(const char *key)
 
 void rep_s(const char *key, const char *val)
 {
+    char sv[2208];  /* QP: control chars in a value must not forge report
+                     * lines (field QO/QN: swallowed cfg text appeared as a
+                     * second "GRAB_IDS=1" line via rd_target).
+                     * QP rev3 review: scratch must not move the length
+                     * threshold - gl/egl_extensions come from 2048-byte
+                     * buffers and cross-run diffs must see full values;
+                     * any real overflow is now MARKED, never silent. */
+    int i, n;
+    const char *v;
+    lstrcpynA(sv, val ? val : "", (int)sizeof(sv));
+    n = (int)strlen(sv);
+    if (n == (int)sizeof(sv) - 1) {   /* lstrcpyn truncates silently */
+        sv[n - 4] = '<'; sv[n - 3] = 'T'; sv[n - 2] = '>'; sv[n - 1] = 0;
+    }
+    for (i = 0; sv[i]; i++)
+        if ((unsigned char)sv[i] < 0x20 || sv[i] == 0x7F) sv[i] = '.';
+    v = sv;
     kv_head(key);
-    buf_c(&g_json, '"'); buf_esc(&g_json, val ? val : ""); buf_s(&g_json, "\",");
-    buf_s(&g_txt, val ? val : ""); buf_c(&g_txt, '\n');
-    if (g_shadow) shv(key, val);
+    buf_c(&g_json, '"'); buf_esc(&g_json, v); buf_s(&g_json, "\",");
+    buf_s(&g_txt, v); buf_c(&g_txt, '\n');
+    if (g_shadow) shv(key, v);
 }
 
 void rep_w(const char *key, const WCHAR *val)

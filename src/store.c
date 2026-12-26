@@ -235,6 +235,27 @@ static int seq(const char *a, const char *b)
     return (int)(unsigned char)*a - (int)(unsigned char)*b;
 }
 
+/* QO field bug: a bare-CR cfg file made every line after the first one run
+ * into one value, and a capitalized GRAB_IDS key missed the case-sensitive
+ * compare. Keys are matched case-insensitively from now on. */
+static int seqi(const char *a, const char *b)
+{
+    for (; *b; a++, b++) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + 32);
+        if (ca != cb) return (int)(unsigned char)ca - (int)(unsigned char)cb;
+    }
+    return (unsigned char)*a ? 1 : 0;
+}
+
+/* one line of value: stop at CR, LF or '=' (bare \r is a line ending) */
+static void val_scan(char **p)
+{
+    char *v = *p;
+    while (*v && *v != '=' && *v != '\n' && *v != '\r') v++;
+    *p = v;
+}
+
 static void rd_skipped(const char *why)   /* QM review M3 - see decl above */
 {
     char b[64];
@@ -312,34 +333,66 @@ static void load_cfg(void)
                 rd += got;
             }
             buf[rd] = 0;
+            /* QP rev2 encoding guards (fail-visible, from operator Q&A):
+             * UTF-16 ("Unicode" in Notepad) would parse NOTHING silently;
+             * a UTF-8 BOM would silently kill the FIRST key (= usually rd). */
+            if (rd >= 2 && (unsigned char)buf[0] == 0xFF && (unsigned char)buf[1] == 0xFE) {
+                log_msg("cfg: UTF-16LE file - save as ANSI or UTF-8, keys are ASCII; file ignored");
+                CloseHandle(h);
+                return;
+            }
+            if (rd >= 2 && (unsigned char)buf[0] == 0xFE && (unsigned char)buf[1] == 0xFF) {
+                log_msg("cfg: UTF-16BE file - save as ANSI or UTF-8, keys are ASCII; file ignored");
+                CloseHandle(h);
+                return;
+            }
+            if (rd >= 3 && (unsigned char)buf[0] == 0xEF
+                        && (unsigned char)buf[1] == 0xBB && (unsigned char)buf[2] == 0xBF) {
+                memmove(buf, buf + 3, rd - 3);
+                buf[rd - 3] = 0;
+                rd -= 3;
+                log_msg("cfg: stripped UTF-8 BOM");
+            }
             for (eq = buf; *eq; ) {
                 while (*eq == ' ' || *eq == '\r' || *eq == '\n' || *eq == '\t') eq++;
                 if (!*eq) break;
-                if (*eq == '#') { while (*eq && *eq != '\n') eq++; continue; }
+                if (*eq == '#') { while (*eq && *eq != '\n' && *eq != '\r') eq++; continue; }
                 val = eq;
-                while (*val && *val != '=' && *val != '\n') val++;
+                val_scan(&val);              /* stops at '=', CR or LF */
                 if (*val == '=') {
-                    *val = 0; val++;
-                    if (seq(eq, "level") == 0) {
+                    char *resume;
+                    *val = 0;
+                    /* QP ROOT FIX: the value ends at the END OF LINE. The
+                     * QO/QN field bug: branches read val with strlen(), which
+                     * ran to the END OF BUFFER, so "rd=DSK0_" swallowed the
+                     * next line (g_rd_name became "DSK0_\r\nGRAB_IDS=1" -
+                     * visible in both captures' rd_target field). Any key
+                     * above rd= in the file could be swallowed the same way. */
+                    val++;
+                    resume = val;
+                    while (*resume && *resume != '\n' && *resume != '\r')
+                        resume++;
+                    if (*resume) *resume = 0;
+                    if (seqi(eq, "level") == 0) {
                         g_store_level = atoi(val);
                         g_level_pinned = 1;
                     }
-                    else if (seq(eq, "nostore") == 0 && atoi(val) != 0)
+                    else if (seqi(eq, "nostore") == 0 && atoi(val) != 0)
                         g_store_level = -1;
-                    else if (seq(eq, "autoguard") == 0)
+                    else if (seqi(eq, "autoguard") == 0)
                         g_autoguard = atoi(val) != 0;
-                    else if (seq(eq, "grab_ids") == 0)
+                    else if (seqi(eq, "grab_ids") == 0)
                         g_grab_ids = atoi(val) != 0;
-                    else if (seq(eq, "rd") == 0) {
+                    else if (seqi(eq, "rd") == 0) {
                         int vl = (int)strlen(val);
                         while (vl > 0 && (unsigned char)val[vl-1] <= ' ') val[--vl] = 0;
                         sp_norm_name(val, g_rd_name, (int)sizeof(g_rd_name));
-                        /* QO: rd=DSK0_ and rd=DSK0 are the same target - the
-                         * sanitized dev names compare WITHOUT the trailing
-                         * '_'. QN lost the whole RAW-PASS because the cfg
-                         * value arrived as "DSK0__" (g_rd_name reported as
-                         * "DSK0_" after sp_norm_name ate exactly one '_') -
-                         * so strip trailing whitespace, then ALL '_' */
+                        /* accept rd=DSK0 / DSK0_ / DSK0__: sanitized dev
+                         * names compare WITHOUT the trailing '_'. (QN/QO
+                         * history: bare-CR cfg files glued GRAB_IDS into
+                         * this value - fixed above by val_scan; the strip
+                         * loops also make injection past the line end
+                         * impossible even with a malformed file) */
                         {
                             int rl = (int)strlen(g_rd_name);
                             while (rl > 0 && (unsigned char)g_rd_name[rl-1] <= ' ')
@@ -348,7 +401,7 @@ static void load_cfg(void)
                                 g_rd_name[--rl] = 0;
                         }
                     }
-                    else if (seq(eq, "grab") == 0) {
+                    else if (seqi(eq, "grab") == 0) {
                         int vl;
                         while (*val == ' ' || *val == '\t') val++;
                         vl = (int)strlen(val);
@@ -356,11 +409,11 @@ static void load_cfg(void)
                             val[--vl] = 0;
                         scpy(g_grab_spec, (int)sizeof(g_grab_spec), val);
                     }
-                    else if (seq(eq, "auto") == 0)
+                    else if (seqi(eq, "auto") == 0)
                         g_auto_enable = atoi(val) != 0;
-                    else if (seq(eq, "reset") == 0 && atoi(val) != 0)
+                    else if (seqi(eq, "reset") == 0 && atoi(val) != 0)
                         g_cfg_reset = 1;
-                    else if (seq(eq, "skip") == 0) {
+                    else if (seqi(eq, "skip") == 0) {
                         while (*val == ' ') val++;
                         while (*val && *val != '\r' && *val != '\n' && *val != '#'
                                && g_skip_n < 8) {
@@ -373,9 +426,9 @@ static void load_cfg(void)
                             while (*val == ',' || *val == ' ' || *val == '\t') val++;
                         }
                     }
+                    eq = resume;   /* next line after this key=value */
                 } else if (!*val) break;
                 else { eq = val + 1; continue; } /* junk line without '=': skip */
-                eq = val;
             }
         }
         CloseHandle(h);

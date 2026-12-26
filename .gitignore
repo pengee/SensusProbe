@@ -3,6 +3,7 @@ pkg/*.exe
 *.vbf
 *.vbf.sha256
 build/
+capture/
 __pycache__/
 
 
