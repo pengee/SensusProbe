@@ -24,6 +24,17 @@
  * Create/Delete/Rename/SetPartitionAttributes anywhere; partition handles are
  * only ReadFile'd - never written.
  *
+ * AUTO-GUARD (default ON since pre-flash QK revision): stores that are
+ * obviously hostile/pointless are never escalated (level>=1) even if the
+ * level allows it - detection from level-0 metadata only (no extra calls):
+ *   - zero geometry (sectors==0 or bytes_per_sector==0): no media present
+ *     (DSK4 optical drive reported exactly this in the QJ level-0 run)
+ *   - optical device type bits (DVD/CDROM/ATAPI): proven-dead data path,
+ *     prime OpenStore crash suspect
+ * Reason is reported per store as escalation: skipped_auto_*. Escape hatch:
+ * cfg 'autoguard=0' re-enables full manual control; 'skip=' remains for
+ * targeted overrides of killers auto-detection cannot name (e.g. skip=DSK0).
+ *
  * Compiled with UNICODE/_UNICODE (see CMakeLists): storemgr.h structs carry
  * TCHAR arrays and the OS store manager was built TCHAR=WCHAR, so this TU must
  * mirror that or every cbSize/layout check fails.
@@ -49,6 +60,18 @@ static int g_store_level = 0;
  * (cfg key: skip=NAME[,NAME...]; level-0 metadata always runs - proven safe) */
 static char g_skip[8][24];
 static int g_skip_n = 0;
+static int g_autoguard = 1;   /* cfg autoguard=0 -> off; see header */
+
+/* level-0 metadata decides it: returns report-string reason to not escalate, or 0 */
+static const char *auto_guard_reason(unsigned __int64 sectors, DWORD bps,
+                                     DWORD dtype, DWORD dflags)
+{
+    (void)dflags;  /* READONLY|MEDIASENSE tracked but zero-geometry is the robust test */
+    if (!sectors || !bps) return "skipped_auto_no_media";
+    if (dtype & ((1u << 8) | (1u << 9) | (1u << 4)))  /* DVD | CDROM | ATAPI */
+        return "skipped_auto_optical";
+    return 0;
+}
 
 static int skip_hit(const char *dev_san)
 {
@@ -194,6 +217,8 @@ static void load_cfg(void)
                         g_store_level = atoi(val);
                     else if (seq(eq, "nostore") == 0 && atoi(val) != 0)
                         g_store_level = -1;
+                    else if (seq(eq, "autoguard") == 0)
+                        g_autoguard = atoi(val) != 0;
                     else if (seq(eq, "skip") == 0) {
                         while (*val == ' ') val++;
                         while (*val && *val != '\r' && *val != '\n' && *val != '#'
@@ -218,6 +243,7 @@ static void load_cfg(void)
             char b[48]; scpy(b, (int)sizeof(b), "cfg: skip entries=");
             u32s((unsigned)g_skip_n, b + strlen(b)); log_msg(b);
         }
+        if (!g_autoguard) log_msg("cfg: autoguard=0 (manual mode)");
         return; /* first cfg found wins */
     }
 }
@@ -374,6 +400,7 @@ void step_store_census(void)
     rep_section("store_census");
     rep_s("storeapi_dll", hApi ? "loaded" : "absent");
     rep_i("cfg_level", g_store_level);
+    rep_i("cfg_autoguard", g_autoguard);
     for (i = 0; fn_names[i]; i++) {
         (void)sres(hApi, fn_names[i], &src);
         rep_s(fn_names[i], src);
@@ -445,11 +472,21 @@ void step_store_census(void)
             continue; /* level 0: metadata only */
         }
 
-        if (skip_hit(dev_san)) {
+        if (g_skip_n && skip_hit(dev_san)) {
             rep_s("escalation", "skipped_by_cfg");
             rep_i("parts_enum", 0);
             if (hStore != INVALID_HANDLE_VALUE) CloseHandle(hStore);
             continue;
+        }
+        if (g_autoguard) {
+            const char *gr = auto_guard_reason(si.snNumSectors, si.dwBytesPerSector,
+                                               si.dwDeviceType, si.dwDeviceFlags);
+            if (gr) {
+                rep_s("escalation", gr);
+                rep_i("parts_enum", 0);
+                if (hStore != INVALID_HANDLE_VALUE) CloseHandle(hStore);
+                continue;
+            }
         }
 
         scpy(msg, (int)sizeof(msg), "store breadcrumb: OpenStore ");

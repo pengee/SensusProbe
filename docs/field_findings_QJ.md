@@ -44,8 +44,8 @@ the unit (reboot suspect is narrowed to OpenStore→OpenPartition territory in t
 ## Level ladder status
 
 - L0 ✅ field-proven safe (this run)
-- L1 (OpenStore + FindFirstPartition metadata): next; note DSK4/DVD with MEDIASENSE is the
-  most suspect OpenStore target — breadcrumbs will name it if so
+- L1 (OpenStore + FindFirstPartition metadata): next; DSK4/DVD was the most suspect
+  OpenStore target - on QK the auto-guard refuses it automatically (skipped_auto_no_media)
 - L2 (OpenPartition+GetPartitionInfo, no reads)
 - L3 (reads, UNMOUNTED only — the hidden DSK0 partition is the prize)
 - L4 (reads incl. mounted = QI behavior; no need to visit — known reboot, and the goal,
@@ -61,8 +61,14 @@ data down with it (QI proved exactly this). QK fixes the mechanism, not one susp
    reboot-surviving stick log (`shadow: DSK0_.sectors: 13434880`). A crash now loses only
    the in-flight call; the breadcrumb names it, the shadow lines keep everything before it.
    Host-harness-locked (all 5 value types + off-switch).
-2. **cfg `skip=NAME[,NAME]`**: targeted bypass of level>=1 escalation for named stores
-   (`skip=DSK4` if the DVD drive's OpenStore turns out hostile). Level-0 metadata always
-   runs; per-store report gets `escalation: skipped_by_cfg`.
-3. Verified: QK = `59138d31516b2d68e5d78f382597780fe3a7b7925f361325001c46e0a2005e1c`,
-   5 imports / 2528 gone / storeapi runtime-only; independent VBF validation VALID.
+2. **cfg `skip=NAME[,NAME]`**: targeted bypass of level>=1 escalation for named stores;
+   level-0 metadata always runs; per-store report gets `escalation: skipped_by_cfg`.
+3. **Auto-guard by drive identity (pre-flash revision 2 - user suggestion)**: rather than
+   waiting for a breadcrumb to indict the DVD drive manually, the escalation gate reads the
+   level-0 metadata it already has and refuses level>=1 for stores with zero geometry
+   (no media) or optical type bits (DVD/CDROM/ATAPI) - DSK4 hits both (`type 0x80000210`,
+   `flags 0x0000000a READONLY|MEDIASENSE`, `sectors 0`). Default on; `autoguard=0` = manual;
+   `skip=` remains for overrides no type can name (a hypothetical OpenStore(DSK0) killer).
+4. Verified: QK rev2 = `b31f91b1b7542825b6c99dfffe77c023ce304e0ef9d0760f5aa05bb2d6a6f3ba`
+   (replaces unflashed rev1 `59138d3151...` - version letters are burned by INSTALL, not
+   builds), 5 imports / 2528 gone / storeapi runtime-only; independent VBF validation VALID.
