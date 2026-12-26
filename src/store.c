@@ -287,6 +287,51 @@ static void ft_ll(const char *key, FILETIME ft)
     rep_ll(key, ((LONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
 }
 
+/* QR (QP field lesson: a MISSING cfg failed 100% silently and the RAW-PASS
+ * trip was lost): loud-absent + stick-root evidence + report field. */
+static char g_cfg_found[48];   /* path of the cfg that parsed; "" = absent */
+
+static void stick_probe(int n)
+{   /* list cfg/sensus-named entries at \UHn root (bounded): a near-miss
+     * filename becomes VISIBLE in the next capture instead of a ghost run */
+    WCHAR pat[64];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    int k = 0;
+    lstrcpynW(pat, L"\\UH", 4);
+    {
+        int i = n;
+        WCHAR num[8];
+        int j = 0;
+        if (i >= 10) num[j++] = (WCHAR)(L'0' + i / 10);
+        num[j++] = (WCHAR)(L'0' + i % 10);
+        num[j] = 0;
+        sappW(pat, (int)(sizeof(pat) / sizeof(WCHAR)), num);
+    }
+    sappW(pat, (int)(sizeof(pat) / sizeof(WCHAR)), L"\\*");
+    h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        char nmA[64], cmp[64];
+        int i;
+        if (++k > 60) break;
+        w2u8(fd.cFileName, nmA, (int)sizeof(nmA));
+        for (i = 0; cmp[i] = nmA[i]; i++)
+            if (cmp[i] >= 'A' && cmp[i] <= 'Z') cmp[i] = (char)(cmp[i] + 32);
+        if (strstr(cmp, "cfg") || strstr(cmp, "sensus")) {
+            char m[96];
+            scpy(m, (int)sizeof(m), "cfg: near-miss '\\UH");
+            { char nb[8]; u32s((unsigned)n, nb); sapp(m, (int)sizeof(m), nb); }
+            sapp(m, (int)sizeof(m), "\\");
+            sapp(m, (int)sizeof(m), nmA);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                sapp(m, (int)sizeof(m), " (DIRECTORY - cfg must be a file at stick root)");
+            log_msg(m);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
 /* cfg on any \UHn (simple key=value lines, '#' comments): level=N, nostore=1 */
 static void load_cfg(void)
 {
@@ -316,6 +361,7 @@ static void load_cfg(void)
         w2u8(wpath, msg, (int)sizeof(msg));
         sapp(msg, (int)sizeof(msg), ": found");
         log_msg(msg);
+        w2u8(wpath, g_cfg_found, (int)sizeof(g_cfg_found));
         /* QM review M2: read the file completely (bounded retry loop) and
          * parse ONCE. The old 127-byte chunk loop re-parsed each independent
          * chunk, corrupting any value straddling a boundary (long grab=).
@@ -338,11 +384,13 @@ static void load_cfg(void)
              * a UTF-8 BOM would silently kill the FIRST key (= usually rd). */
             if (rd >= 2 && (unsigned char)buf[0] == 0xFF && (unsigned char)buf[1] == 0xFE) {
                 log_msg("cfg: UTF-16LE file - save as ANSI or UTF-8, keys are ASCII; file ignored");
+                scpy(g_cfg_found, (int)sizeof(g_cfg_found), "REJECTED-utf16le");
                 CloseHandle(h);
                 return;
             }
             if (rd >= 2 && (unsigned char)buf[0] == 0xFE && (unsigned char)buf[1] == 0xFF) {
                 log_msg("cfg: UTF-16BE file - save as ANSI or UTF-8, keys are ASCII; file ignored");
+                scpy(g_cfg_found, (int)sizeof(g_cfg_found), "REJECTED-utf16be");
                 CloseHandle(h);
                 return;
             }
@@ -445,6 +493,11 @@ static void load_cfg(void)
         }
         return; /* first cfg found wins */
     }
+    /* QR: never silently absent. Loud log + stick-root near-miss evidence
+     * (typo'd names/dirs show up in the capture log). */
+    log_msg("cfg: NOT FOUND on any UH0..15 (expected SensusProbe-cfg.txt at stick root) - running defaults");
+    for (n = 0; n < 16; n++)
+        stick_probe(n);
 }
 
 /* ---------------- public cfg (forensics.c shares the one stick cfg) ------- */
@@ -725,6 +778,7 @@ void step_store_census(void)
     if (g_store_level < 0) {
         rep_section("store_census");
         rep_s("skipped", "cfg nostore=1");
+        rep_s("cfg_found", g_cfg_found[0] ? g_cfg_found : "ABSENT");
         log_msg("store: skipped (cfg nostore)");
         return;
     }
@@ -736,6 +790,7 @@ void step_store_census(void)
     hApi = LoadLibraryExW(L"storeapi.dll", NULL, 0);
     rep_section("store_census");
     rep_s("storeapi_dll", hApi ? "loaded" : "absent");
+    rep_s("cfg_found", g_cfg_found[0] ? g_cfg_found : "ABSENT");
     rep_i("cfg_level", g_store_level);
     rep_i("cfg_autoguard", g_autoguard);
     rep_s("rd_target", g_rd_name[0] ? g_rd_name : "none");
