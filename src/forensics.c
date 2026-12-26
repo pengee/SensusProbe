@@ -47,8 +47,11 @@ static void kbuild(char *out, int n, const char *p1, int num, const char *p2)
 #define FG_LIST_CAP   250          /* entries per directory      */
 #define FG_SUBDIR_CAP 12           /* recursed subdirs per dir   */
 #define FG_TOTAL_ENTRIES 1200      /* global listing cap         */
-#define FG_FILE_CAP   (2u * 1024u * 1024u)
-#define FG_TOTAL_CAP  (6u * 1024u * 1024u)
+#define FG_FILE_CAP   (4u * 1024u * 1024u)   /* QW: field QV truncated the RE
+                                              * target flashlite4_arm.dll at
+                                              * 2 MiB (real size 3,989,504) */
+#define FG_TOTAL_CAP  (8u * 1024u * 1024u)   /* QW: 6->8 so the bigger grab
+                                              * leaves room for the log set */
 #define FG_MAX_FILES  12
 
 static const char *kWant[] = {

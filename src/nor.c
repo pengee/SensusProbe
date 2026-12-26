@@ -85,6 +85,13 @@ static void kbuild(char *out, int n, const char *p1, int num, const char *p2)
     if (p2 && len < n - 1)
         lstrcpynA(out + len, p2, n - len);
 }
+static void wn2u8(const WCHAR *w, char *d, int n)   /* ASCII-safe path echo */
+{
+    int i, j = 0;
+    for (i = 0; w[i] && j < n - 1; i++)
+        d[j++] = (w[i] < 128) ? (char)w[i] : '_';
+    d[j] = 0;
+}
 
 /* ---------------- lane A: raw DRF device dump ---------------- */
 
@@ -98,6 +105,11 @@ static void dump_raw_device(LPCWSTR dev, const char *tag, const char *blob)
     int streak = 0;
     char key[40], msg[72];
 
+    /* QW: SetLastError(0) before every open - capture 230054's
+     * ce_nor_fmd1_open_error = 0x00000000: a driver that fails without
+     * setting LastError must read as 'error 0 (unspecified)', never as some
+     * earlier call's stale code. */
+    SetLastError(0);
     h = CreateFileW(dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                     NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
@@ -105,8 +117,7 @@ static void dump_raw_device(LPCWSTR dev, const char *tag, const char *blob)
         sp_cat(key, (int)sizeof(key), "_open_error");
         rep_err(key, GetLastError());
         return;
-    }
-    kbuild(key, (int)sizeof(key), "ce_nor_", -1, tag);
+    }    kbuild(key, (int)sizeof(key), "ce_nor_", -1, tag);
     sp_cat(key, (int)sizeof(key), "_open");
     rep_s(key, "ok");
 
@@ -304,6 +315,17 @@ static void bk_san(const char *name, char *out, int n)
             c = '_';
         out[j++] = c;
     }
+    out[j] = 0;                             /* QW FIELD FIX (capture 230054):
+                                             * the QT/QU version never wrote
+                                             * this NUL - sp_cat appended
+                                             * ".bin" at a STALE strlen from
+                                             * stack garbage: the first three
+                                             * keys (cold stack -> invalid
+                                             * path chars) got blob_written=
+                                             * fail, the other 37 exported
+                                             * under old-stack-tail names.
+                                             * C1 append-contract violation,
+                                             * same family as the QP class. */
     sp_cat(out, n, j ? ".bin" : "empty.bin");
 }
 
@@ -426,6 +448,7 @@ static void lane_backupdata(void)
 
     {   int c;
         for (c = 0; c < 3 && !hBk; c++) {
+            SetLastError(0);
             hBk = LoadLibraryExW(cands[c], NULL, 0);
             kbuild(key, (int)sizeof(key), "ce_nor_bk_lib", c, NULL);
             if (hBk) rep_s(key, "ok");
@@ -433,6 +456,18 @@ static void lane_backupdata(void)
         }
     }
     if (!hBk) { rep_s("ce_nor_bk", "lib_not_loadable"); return; }
+    {   /* QW: field capture 230054 proved this DLL IS resolvable (lib0=ok via
+         * bare name) while \Windows\NStorageLib.dll said ERROR_FILE_NOT_FOUND
+         * - echo WHERE it actually came from; next cfg grab= targets that
+         * directory (GetModuleFileNameW works on a handle we own). */
+        WCHAR mw[260];
+        char  ma[264];
+        mw[0] = 0;
+        if (GetModuleFileNameW(hBk, mw, (int)(sizeof(mw) / sizeof(mw[0]))) > 0) {
+            wn2u8(mw, ma, (int)sizeof(ma));
+            rep_s("ce_nor_bk_lib_path", ma);
+        } else rep_s("ce_nor_bk_lib_path", "unknown");
+    }
 
     g_bk_symmiss_n = 0;
     BK_RESOLVE(bk_Instance,    BKSYM_INSTANCE,  pfn_instance)
@@ -488,9 +523,11 @@ static void lane_backupdata(void)
 
 static void open_record(LPCWSTR dev, const char *tag)
 {
-    HANDLE h = CreateFileW(dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h;
     char key[32];
+    SetLastError(0);                        /* QW: honest error echo (FMD 0x0) */
+    h = CreateFileW(dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     kbuild(key, (int)sizeof(key), "ce_nor_", -1, tag);
     sp_cat(key, (int)sizeof(key), "_open");
     if (h == INVALID_HANDLE_VALUE) rep_err(key, GetLastError());
