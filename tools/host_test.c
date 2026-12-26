@@ -12,8 +12,23 @@
 
 #include "../src/sp.h"
 
-/* log_msg lives in log.c on the target; stub here */
-void log_msg(const char *s) { printf("[log] %s\n", s); }
+/* log_msg lives in log.c on the target; stub here (also captures last lines
+ * so the shadow-mirror feature can be asserted) */
+static char g_logcap[24][448];
+static int  g_logn = 0;
+void log_msg(const char *s)
+{
+    printf("[log] %s\n", s);
+    lstrcpynA(g_logcap[g_logn % 24], s, 448);
+    g_logn++;
+}
+static int logcap_has(const char *sub)
+{
+    int i, n = g_logn < 24 ? g_logn : 24;
+    for (i = 0; i < n; i++)
+        if (strstr(g_logcap[(g_logn - n + i) % 24], sub)) return 1;
+    return 0;
+}
 
 static int g_fail = 0;
 #define CHECK(cond, name)                                              \
@@ -286,6 +301,38 @@ static void test_report_json(void)
     if (blob) free(blob);
 }
 
+/* ---------------- live shadow mirror (QK) ----------------
+ * When rep_shadow(1) is on, every rep_* must also emit "shadow: sec.key: val"
+ * via log_msg. This is the crash-safe copy that survives a kernel reboot. */
+static void test_shadow(void)
+{
+    rep_begin_run("HT", "cafe0000cafe0000");
+    rep_shadow(1);
+    rep_section("DSK0_");
+    rep_ll("sectors", 13434880LL);
+    rep_hex("bytes_per_sector", 512);
+    rep_s("open_store", "ok");
+    rep_err("raw_read", 0x57);
+    rep_i("mount_count", 3);
+    rep_shadow(0);
+    rep_end();
+
+    CHECK(logcap_has("DSK0_.sectors: 13434880"), "shadow: ll mirrored");
+    CHECK(logcap_has("DSK0_.bytes_per_sector: 0x00000200"), "shadow: hex mirrored");
+    CHECK(logcap_has("DSK0_.open_store: ok"), "shadow: str mirrored");
+    CHECK(logcap_has("DSK0_.raw_read_error: 0x00000057"), "shadow: err mirrored");
+    CHECK(logcap_has("DSK0_.mount_count: 3"), "shadow: int mirrored");
+
+    /* after rep_shadow(0), further lines must NOT be shadowed */
+    {
+        int before = g_logn;
+        (void)before;
+        rep_section("post");
+        rep_s("quiet", "yes");
+        CHECK(!logcap_has("post.quiet: yes"), "shadow: off after disable");
+    }
+}
+
 int main(void)
 {
     printf("== SensusProbe host harness (spec 9) ==\n");
@@ -296,6 +343,7 @@ int main(void)
     test_buf();
     test_manifest();
     test_report_json();
+    test_shadow();
     printf(g_fail ? "\n%d FAILURES\n" : "\nALL PASS\n", g_fail);
     return g_fail ? 1 : 0;
 }

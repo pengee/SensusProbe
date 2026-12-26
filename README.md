@@ -26,10 +26,14 @@ build exe (MSVC CE7 ARM via a local WEC7 SDK toolchain checkout)
   the fallback; `SensusProbe83-QH` (fresh slot 0x83) is the pre-built no-overwrite escape lane.
 - **Field escalation (QJ+):** `SensusProbe-cfg.txt` at stick root, plain ANSI/UTF-8-no-BOM
   `key=value` lines: `level=N` (0-4, default 0) gates store-census escalation, `nostore=1`
-  disables it.
+  disables it, `skip=NAME[,NAME]` (e.g. `skip=DSK4`) bypasses level>=1 for named stores while
+  their safe level-0 metadata still runs.
   The store run log writes a `store breadcrumb:` line BEFORE every external call, so a hard
   crash (QI rebooted the IHU via mounted-partition raw reads) localizes to the last line.
-  Level steps are chosen between stick re-insertions — no extra versions burned.
+  Since QK, the census also **shadow-mirrors every report line** into this same log
+  (`shadow: section.key: value`) — a mid-census reboot now loses only the in-flight call,
+  not the completed data. Level steps are chosen between stick re-insertions — no extra
+  versions burned.
 - **Every build needs a fresh 2-letter `sw_version`** — `tools/build_vbf.py`
   refuses reused versions and maintains `VERSIONS.md`.
 - `python tools/make_manifest.py --view <exe> --name <tile name> --appver N`

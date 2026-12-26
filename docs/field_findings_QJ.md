@@ -50,3 +50,19 @@ the unit (reboot suspect is narrowed to OpenStore→OpenPartition territory in t
 - L3 (reads, UNMOUNTED only — the hidden DSK0 partition is the prize)
 - L4 (reads incl. mounted = QI behavior; no need to visit — known reboot, and the goal,
   hidden data, is served by L3)
+
+## QK: crash-safe ladder (built before climbing, 2026-12-26)
+
+Weakness found while planning L1: the census writes the inventory in memory and a hard
+reboot loses the WHOLE run — a crash on any store takes every other store's completed
+data down with it (QI proved exactly this). QK fixes the mechanism, not one suspect:
+
+1. **Live shadow**: during the census every report line is also written through the
+   reboot-surviving stick log (`shadow: DSK0_.sectors: 13434880`). A crash now loses only
+   the in-flight call; the breadcrumb names it, the shadow lines keep everything before it.
+   Host-harness-locked (all 5 value types + off-switch).
+2. **cfg `skip=NAME[,NAME]`**: targeted bypass of level>=1 escalation for named stores
+   (`skip=DSK4` if the DVD drive's OpenStore turns out hostile). Level-0 metadata always
+   runs; per-store report gets `escalation: skipped_by_cfg`.
+3. Verified: QK = `59138d31516b2d68e5d78f382597780fe3a7b7925f361325001c46e0a2005e1c`,
+   5 imports / 2528 gone / storeapi runtime-only; independent VBF validation VALID.

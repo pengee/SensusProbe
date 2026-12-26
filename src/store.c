@@ -45,6 +45,39 @@ typedef BOOL (WINAPI *FN_GETPARTINFO)(HANDLE, PPARTINFO);
 typedef BOOL (WINAPI *FN_ISSMRUNNING)(void);
 
 static int g_store_level = 0;
+/* skip list: store names whose escalation (level>=1) must be bypassed
+ * (cfg key: skip=NAME[,NAME...]; level-0 metadata always runs - proven safe) */
+static char g_skip[8][24];
+static int g_skip_n = 0;
+
+static int skip_hit(const char *dev_san)
+{
+    int i;
+    for (i = 0; i < g_skip_n; i++) {
+        char norm[24];
+        int n = 0;
+        const char *a = dev_san;
+        const char *b = g_skip[i];
+        /* normalize dev name: uppercase, drop trailing '_' (was ':') */
+        while (*a && n < 23) {
+            char c = *a++;
+            if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+            if (c == '_' && *a == 0) break;   /* trailing ':' artifact -> drop */
+            norm[n++] = c;
+        }
+        norm[n] = 0;
+        {
+            int k;
+            for (k = 0; ; k++) {
+                char cb = b[k];
+                if (cb >= 'a' && cb <= 'z') cb = (char)(cb - 32);
+                if (norm[k] != cb) break;
+                if (cb == 0) return 1;        /* exact match both strings ended */
+            }
+        }
+    }
+    return 0;
+}
 
 /* ---------------- helpers ---------------- */
 
@@ -161,6 +194,19 @@ static void load_cfg(void)
                         g_store_level = atoi(val);
                     else if (seq(eq, "nostore") == 0 && atoi(val) != 0)
                         g_store_level = -1;
+                    else if (seq(eq, "skip") == 0) {
+                        while (*val == ' ') val++;
+                        while (*val && *val != '\r' && *val != '\n' && *val != '#'
+                               && g_skip_n < 8) {
+                            int j = 0;
+                            while (*val && *val != ',' && *val != '\r' && *val != '\n'
+                                   && *val != ' ' && j < 23)
+                                g_skip[g_skip_n][j++] = *val++;
+                            g_skip[g_skip_n][j] = 0;
+                            if (j > 0) g_skip_n++;
+                            while (*val == ',' || *val == ' ') val++;
+                        }
+                    }
                 } else break;
                 eq = val;
             }
@@ -168,6 +214,10 @@ static void load_cfg(void)
         CloseHandle(h);
         { char b[48]; scpy(b, (int)sizeof(b), "cfg: level="); u32s((unsigned)(g_store_level < 0 ? 0 : g_store_level), b + strlen(b));
           if (g_store_level < 0) scpy(b, (int)sizeof(b), "cfg: nostore=1"); log_msg(b); }
+        if (g_skip_n > 0) {
+            char b[48]; scpy(b, (int)sizeof(b), "cfg: skip entries=");
+            u32s((unsigned)g_skip_n, b + strlen(b)); log_msg(b);
+        }
         return; /* first cfg found wins */
     }
 }
@@ -350,9 +400,11 @@ void step_store_census(void)
     memset(&si, 0, sizeof(si));
     si.cbSize = sizeof(si);
     log_msg("store breadcrumb: FindFirstStore");
+    rep_shadow(1);                    /* QK: from here, data is crash-safe in log */
     hSearch = pFirstStore(&si);
     if (hSearch == INVALID_HANDLE_VALUE) {
         rep_err("find_first_store", GetLastError());
+        rep_shadow(0);
         return;
     }
     do {
@@ -387,8 +439,17 @@ void step_store_census(void)
 
         if (g_store_level < 1 || !pOpenStore) {
             if (!pOpenStore) rep_s("open_store", "api_absent");
+            if (g_store_level < 1) rep_s("escalation", "level0_metadata_only");
             rep_i("parts_enum", 0);
+            if (hStore != INVALID_HANDLE_VALUE) CloseHandle(hStore);
             continue; /* level 0: metadata only */
+        }
+
+        if (skip_hit(dev_san)) {
+            rep_s("escalation", "skipped_by_cfg");
+            rep_i("parts_enum", 0);
+            if (hStore != INVALID_HANDLE_VALUE) CloseHandle(hStore);
+            continue;
         }
 
         scpy(msg, (int)sizeof(msg), "store breadcrumb: OpenStore ");
@@ -451,6 +512,7 @@ void step_store_census(void)
     } while (pNextStore(hSearch, &si));
     log_msg("store breadcrumb: FindCloseStore");
     pCloseStore(hSearch);
+    rep_shadow(0);                    /* QK: risky region done; stop mirroring */
 
     rep_i("stores_enum", n_stores);
     log_msg("store: census end");

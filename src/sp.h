@@ -72,6 +72,7 @@ void rep_ll(const char *key, LONGLONG v);
 void rep_ok(const char *key, int v);       /* "ok" / "fail" */
 void rep_err(const char *key, DWORD err);  /* <key>_error = 0x... */
 void rep_note(const char *text);
+void rep_shadow(int on);                   /* QK: mirror rep_* into log_msg (crash-safe) */
 /* writes inventory.txt / inventory.json into dir and registers both in g_files */
 int  rep_finish_files(const char *dir);
 

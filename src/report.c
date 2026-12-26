@@ -45,6 +45,49 @@ static void close_section(void)
     g_sec_open = 0;
 }
 
+/* ---- live shadow (QK): mirror report lines into the dual log as they happen.
+ * A kernel-side reboot loses the in-memory report entirely (QI proved it);
+ * log_msg writes+flushes to the stick log per line, so shadowed sections
+ * survive any crash that comes after them. Used only around risky steps. ---- */
+static int g_shadow = 0;
+void rep_shadow(int on) { g_shadow = on; }
+
+static void shv(const char *key, const char *val)
+{
+    char line[440];
+    if (!g_shadow) return;
+    lstrcpynA(line, "shadow: ", (int)sizeof(line));
+    if (g_sec) {
+        int l = (int)strlen(line);
+        int i = 0;
+        while (g_sec[i] && l < 79) line[l++] = g_sec[i++];
+        line[l++] = '.'; line[l] = 0;
+    }
+    lstrcpynA(line + strlen(line), key, (int)sizeof(line) - (int)strlen(line));
+    lstrcpynA(line + strlen(line), ": ", (int)sizeof(line) - (int)strlen(line));
+    lstrcpynA(line + strlen(line), val ? val : "", (int)sizeof(line) - (int)strlen(line));
+    log_msg(line);
+}
+
+/* numeric formatters for shadow value strings */
+static void shi(int v, char *b)
+{
+    if (v < 0) { b[0] = '-'; u32s((unsigned)(-(long)v), b + 1); }
+    else u32s((unsigned)v, b);
+}
+static void shx(unsigned v, char *b)
+{
+    Buf t; buf_init(&t); buf_x(&t, v);
+    lstrcpynA(b, t.p ? t.p : "", 16);
+    buf_free(&t);
+}
+static void shl(LONGLONG v, char *b)
+{
+    Buf t; buf_init(&t); buf_ll(&t, v);
+    lstrcpynA(b, t.p ? t.p : "", 24);
+    buf_free(&t);
+}
+
 void rep_section(const char *name)
 {
     close_section();
@@ -53,6 +96,7 @@ void rep_section(const char *name)
     buf_s(&g_txt, "["); buf_s(&g_txt, name); buf_s(&g_txt, "]\n");
     g_sec_open = 1;
     g_note_i = 0;
+    if (g_shadow) log_msg("shadow: --- section ---");
 }
 
 void rep_end(void)
@@ -74,6 +118,7 @@ void rep_s(const char *key, const char *val)
     kv_head(key);
     buf_c(&g_json, '"'); buf_esc(&g_json, val ? val : ""); buf_s(&g_json, "\",");
     buf_s(&g_txt, val ? val : ""); buf_c(&g_txt, '\n');
+    if (g_shadow) shv(key, val);
 }
 
 void rep_w(const char *key, const WCHAR *val)
@@ -85,25 +130,31 @@ void rep_w(const char *key, const WCHAR *val)
 
 void rep_i(const char *key, int v)
 {
+    char vb[16];
     kv_head(key);
     buf_i(&g_json, v); buf_c(&g_json, ',');
     buf_i(&g_txt, v); buf_c(&g_txt, '\n');
+    if (g_shadow) { shi(v, vb); shv(key, vb); }
 }
 
 void rep_hex(const char *key, unsigned v)
 {
+    char vb[16];
     /* TXT: 0x convention. JSON: hex literals are INVALID numbers (QD field bug:
      * inventory.json unparseable from the first 0x value) -> quoted hex string. */
     kv_head(key);
     buf_c(&g_json, '"'); buf_x(&g_json, v); buf_s(&g_json, "\",");
     buf_x(&g_txt, v); buf_c(&g_txt, '\n');
+    if (g_shadow) { shx(v, vb); shv(key, vb); }
 }
 
 void rep_ll(const char *key, LONGLONG v)
 {
+    char vb[24];
     kv_head(key);
     buf_ll(&g_json, v); buf_c(&g_json, ',');
     buf_ll(&g_txt, v); buf_c(&g_txt, '\n');
+    if (g_shadow) { shl(v, vb); shv(key, vb); }
 }
 
 void rep_ok(const char *key, int v) { rep_s(key, v ? "ok" : "fail"); }
@@ -130,6 +181,7 @@ void rep_note(const char *text)
     kv_head(key);
     buf_c(&g_json, '"'); buf_esc(&g_json, text ? text : ""); buf_s(&g_json, "\",");
     buf_s(&g_txt, "  "); buf_s(&g_txt, text ? text : ""); buf_c(&g_txt, '\n');
+    if (g_shadow) shv(key, text);
 }
 
 static int write_whole_file(const WCHAR *wpath, const char *data, size_t len)
