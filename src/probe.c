@@ -109,8 +109,9 @@ DWORD WINAPI probe_thread(LPVOID arg)
         { "modules",    0 },
         { "packages",   0 },
         { "graphics",   0 },
+        { "nor",        0 },
     };
-    StepFn fns[11];
+    StepFn fns[12];
     SYSTEMTIME st;
     char run_id[24];
     int i;
@@ -129,6 +130,7 @@ DWORD WINAPI probe_thread(LPVOID arg)
     fns[3] = step_forensics;  fns[4] = step_blockdev; fns[5] = step_flash;
     fns[6] = step_registry;   fns[7] = step_procs;    fns[8] = step_modules;
     fns[9] = step_packages;   fns[10] = step_graphics;
+    fns[11] = step_nor;
 
     log_msg("probe: start");
 

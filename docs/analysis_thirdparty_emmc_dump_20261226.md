@@ -136,3 +136,43 @@ probe30 cross-check will have confirmed).
 * **Policy:** never vendor their (or any) Volvo-derived images; ATA password
   stays a reference, not a copy; their repo is external input — cite, don't
   absorb.
+
+---
+
+## Update 2026-12-27: second external source - sasdallas/Sensus@f0abdad "NORDumper"
+
+The community reports that "a modified ihu-emmc-dump dumps the NOR" are now
+plausibly explained by a *different* base: Samuel Stuart shipped a working NOR
+dumper inside his Sensus SDK (`tools/NORDumper`, PackageID 0x114, 2026-12-26
+13:26). It never touches `ihuemmc` primitives - the NOR lives behind the Melco
+**DRF driver** and the **NStorageLib** backup subsystem:
+
+* Raw lane: `CreateFileW(L"DRF1:") -> \UH10\BKUPDATA.BIN` and
+  `CreateFileW(L"DRF2:") -> \UH10\NOR.BIN`; size via `SetFilePointer(FILE_END)`
+  (geometry ioctls unsupported), 4 KiB paged `ReadFile`, zero-fill on error.
+* Key lane: `LoadLibraryW("NStorageLib.dll")` + `GetProcAddressW` on 12 mangled
+  C++ entry points (Unicode-only GPA trap documented) walking
+  `NBackupHandlerProxy::Instance()` -> area managers 0..63 (`NBackupDev`:
+  FlashSect/Cyclic/Shutdown/Image/FlashPart/SD/AU) -> per-key
+  `OpenKey/GetKeySize/Seek/Read` -> `areaNN_<key>.bin`.
+* `NStorageLib` also exposes `NBlockDevice` (Open/Read/Seek/GetSectorSize/...)
+  and richer area types (`NBackupKeyInfo`: areaId/keyName/offset/size).
+
+Our own telemetry (20261226 captures, `step_flash` DRF open-matrix)
+corroborates the shape and adds two facts his code cannot see:
+`DRF1:` opens (`share_rw`) but every disk-class geometry ioctl answers
+`0x28000002` - so the FILE_END sizing is not a shortcut, it is the only path;
+and `DRF2:` answers `0x37 ERROR_SHARING_VIOLATION` in all modes on our unit -
+an exclusive holder exists, so the raw NOR lane may be a door that is sometimes
+locked (his dumper asks "Continue?" - the author knew). `FMD1:` (active,
+`Drivers\BuiltIn\FMD`) turned out to be the WinCE FMD *driver-internal* FAL
+interface (C:\WINCE700 `public\COMMON\oak\inc\fmd.h`: FMD_Init/ReadSector +
+LOCK/SET-family ioctls, no app-side read surface) - demoted to open-record.
+
+Adopted (cited, not absorbed): both lanes are reimplemented in our
+`src/nor.c` (QT) under the `nor=1` human gate with our caps/CRC/PII-sieve
+discipline and a CLOSED read-side symbol allowlist; every write/erase/lock/
+delete symbol is banned in code comment (CMD6 ritual). Same policy as the
+ihu-emmc-dump review: third-party repos are external input - never vendored,
+their Volvo-derived content never committed.
+

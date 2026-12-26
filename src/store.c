@@ -119,6 +119,7 @@ static int g_level_pinned = 0;   /* cfg level= present -> no auto advance */
 static DWORD g_probe_lba[8];
 static int   g_probe_n;
 static int   g_probe_tailscan;
+static int   g_nor;            /* cfg nor=1: QT NOR lanes (nor.c) - human gate */
 static int   g_rd_done;
 static int g_auto_enable = 1;    /* cfg auto=0 -> manual mode             */
 static int g_cfg_reset = 0;      /* cfg reset=1                           */
@@ -434,6 +435,8 @@ static void load_cfg(void)
                         g_store_level = -1;
                     else if (seqi(eq, "autoguard") == 0)
                         g_autoguard = atoi(val) != 0;
+                    else if (seqi(eq, "nor") == 0)
+                        g_nor = atoi(val) != 0;   /* QT: consent gate for step_nor */
                     else if (seqi(eq, "grab_ids") == 0)
                         g_grab_ids = atoi(val) != 0;
                     else if (seqi(eq, "rd") == 0) {
@@ -536,6 +539,7 @@ void sp_cfg_load(void)
 }
 int sp_cfg_grab_ids(void) { return g_grab_ids; }
 const char *sp_cfg_grab_spec(void) { return g_grab_spec; }
+int sp_cfg_nor(void) { return g_nor; }
 
 /* ---------------- auto-ladder state file (QL) ----------------
  * Our own file on the stick (cfg is human-owned and NEVER written here).

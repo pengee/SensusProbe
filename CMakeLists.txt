@@ -45,6 +45,7 @@ add_executable(SensusProbe
     src/spstate.c
     src/logsieve.c
     src/forensics.c
+src/nor.c
 )
 
 string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")

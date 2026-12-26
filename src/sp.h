@@ -130,6 +130,8 @@ void sp_cfg_load(void);                /* store.c: idempotent stick-cfg parse */
 int  sp_cfg_grab_ids(void);            /* cfg grab_ids=1 */
 const char *sp_cfg_grab_spec(void);    /* cfg grab=PATH[,PATH...] */
 void step_flash(void);
+void step_nor(void);                 /* nor.c: QT NOR lanes (cfg nor=1) */
+int  sp_cfg_nor(void);               /* cfg nor=1 */
 void step_registry(void);
 void step_procs(void);
 void step_modules(void);
