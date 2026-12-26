@@ -146,20 +146,24 @@ static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
     if (!ReadFile(h, buf, want, &rd, NULL)) rd = 0;
     CloseHandle(h);
 
-    ls_magic(buf, (int)rd, mag, (int)sizeof(mag));
-    kbuild(key, (int)sizeof(key), "g", gi, "_magic");
-    rep_s(key, mag);
-
+    /* QM review: PII gate runs BEFORE any content echo - the magic field is
+     * up to 12 bytes of file head and must never leak from a blocked file */
     hit = ls_id_hit((const char *)buf, (int)rd);
     if (hit >= 0 && !sp_cfg_grab_ids()) {
         kbuild(key, (int)sizeof(key), "g", gi, "_action");
         scpy(act, (int)sizeof(act), "blocked_pii@");
         { char nb[12]; u32s((unsigned)hit, nb); sapp(act, (int)sizeof(act), nb); }
         rep_s(key, act);
+        kbuild(key, (int)sizeof(key), "g", gi, "_magic");
+        rep_s(key, "redacted");
         g_fg_blocked++;
         free(buf);
         return;
     }
+
+    ls_magic(buf, (int)rd, mag, (int)sizeof(mag));
+    kbuild(key, (int)sizeof(key), "g", gi, "_magic");
+    rep_s(key, mag);
 
     {   /* copy out: sys_<san>.bin (san = full path underscores) */
         char out[140], base[120];

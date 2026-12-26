@@ -2,15 +2,29 @@
 #include <string.h>
 #include "logsieve.h"
 
+static char ldown(unsigned char x)
+{
+    if (x >= 'A' && x <= 'Z') x = (unsigned char)(x + 32);
+    return (char)x;
+}
+
 int ls_id_hit(const char *blob, int len)
 {
+    const unsigned char *b = (const unsigned char *)blob;
     int i;
     for (i = 0; i + 2 < len; i++) {
-        char a = blob[i], b = blob[i + 1], c = blob[i + 2];
-        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
-        if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
-        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
-        if (a == 'v' && b == 'i' && c == 'n') return i;
+        if (ldown(b[i]) == 'v' && ldown(b[i + 1]) == 'i' && ldown(b[i + 2]) == 'n')
+            return i;
+    }
+    /* QM review M1: UTF-16 text ("V\0I\0N\0") must not sail past the gate.
+     * Check both byte orders: LE = char,NUL,... / BE = NUL,char,... */
+    for (i = 0; i + 5 < len; i++) {
+        if (b[i + 1] == 0 && b[i + 3] == 0 && b[i + 5] == 0 &&
+            ldown(b[i]) == 'v' && ldown(b[i + 2]) == 'i' && ldown(b[i + 4]) == 'n')
+            return i;
+        if (b[i] == 0 && b[i + 2] == 0 && b[i + 4] == 0 &&
+            ldown(b[i + 1]) == 'v' && ldown(b[i + 3]) == 'i' && ldown(b[i + 5]) == 'n')
+            return i;
     }
     return -1;
 }

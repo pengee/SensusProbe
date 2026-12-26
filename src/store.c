@@ -151,6 +151,12 @@ static int norm_eq(const char *dev_san)
     return strncmp(n, g_rd_name, SP_NAME) == 0;
 }
 
+/* QM review M3: if the rd= target store is skipped by any gate, say so in
+ * the report - a silently absent RAW-PASS must not look like a passed test.
+ * (defined after scpy/sapp helpers below) */
+static int g_rd_seen;      /* raw_pass ran on the rd= target this census   */
+static int g_rd_flagged;   /* a skip path already reported for it          */
+
 static int skip_hit(const char *dev_san)
 {    int i;
     for (i = 0; i < g_skip_n; i++) {
@@ -167,13 +173,14 @@ static int skip_hit(const char *dev_san)
         }
         norm[n] = 0;
         {
-            int k;
-            for (k = 0; ; k++) {
+            int k = 0, bl = (int)strlen(b);
+            while (bl > 0 && b[bl-1] == '_') bl--;  /* QM review: skip=DSK0_ ok too */
+            for (; k < bl; k++) {
                 char cb = b[k];
                 if (cb >= 'a' && cb <= 'z') cb = (char)(cb - 32);
                 if (norm[k] != cb) break;
-                if (cb == 0) return 1;        /* exact match both strings ended */
             }
+            if (k == bl && norm[k] == 0) return 1;  /* both strings ended together */
         }
     }
     return 0;
@@ -228,6 +235,16 @@ static int seq(const char *a, const char *b)
     return (int)(unsigned char)*a - (int)(unsigned char)*b;
 }
 
+static void rd_skipped(const char *why)   /* QM review M3 - see decl above */
+{
+    char b[64];
+    rep_s("rd_target_skipped_by", why);
+    scpy(b, (int)sizeof(b), "cfg: rd target skipped by ");
+    sapp(b, (int)sizeof(b), why);
+    log_msg(b);
+    g_rd_flagged = 1;
+}
+
 static void *sres(HMODULE hApi, const char *nm, const char **src_out)
 {
     void *p = api(nm);
@@ -252,8 +269,9 @@ static void ft_ll(const char *key, FILETIME ft)
 /* cfg on any \UHn (simple key=value lines, '#' comments): level=N, nostore=1 */
 static void load_cfg(void)
 {
+    static char buf[2048];   /* QM review M2: one whole-file parse, no chunks */
     WCHAR path[48];
-    char line[128], msg[160];
+    char msg[160];
     int n;
 
     lstrcpynW(path, L"\\UH", 4);
@@ -277,12 +295,24 @@ static void load_cfg(void)
         w2u8(wpath, msg, (int)sizeof(msg));
         sapp(msg, (int)sizeof(msg), ": found");
         log_msg(msg);
-        while (ReadFile(h, line, sizeof(line) - 1, &rd, NULL) && rd > 0) {
+        /* QM review M2: read the file completely (bounded retry loop) and
+         * parse ONCE. The old 127-byte chunk loop re-parsed each independent
+         * chunk, corrupting any value straddling a boundary (long grab=).
+         * GetFileSize: this is a filesystem handle (\UH* stick); the QM
+         * generic-file-API ban covers OpenStore/OpenPartition handles only. */
+        {
+            DWORD total = GetFileSize(h, NULL), want;
             char *eq, *val;
-            line[rd] = 0;
-            /* first line only parsing is enough: cfg is small, read whole-file
-             * lazily - keep it simple: scan buffer for tokens each chunk */
-            for (eq = line; *eq; ) {
+            if (total == INVALID_FILE_SIZE) total = 0;
+            want = (total > (DWORD)sizeof(buf) - 1) ? (DWORD)sizeof(buf) - 1 : total;
+            if (total > (DWORD)sizeof(buf) - 1) log_msg("cfg: >2KB, tail ignored");
+            while (rd < want) {
+                DWORD got = 0;
+                if (!ReadFile(h, buf + rd, want - rd, &got, NULL) || got == 0) break;
+                rd += got;
+            }
+            buf[rd] = 0;
+            for (eq = buf; *eq; ) {
                 while (*eq == ' ' || *eq == '\r' || *eq == '\n' || *eq == '\t') eq++;
                 if (!*eq) break;
                 if (*eq == '#') { while (*eq && *eq != '\n') eq++; continue; }
@@ -331,7 +361,8 @@ static void load_cfg(void)
                             while (*val == ',' || *val == ' ') val++;
                         }
                     }
-                } else break;
+                } else if (!*val) break;
+                else { eq = val + 1; continue; } /* junk line without '=': skip */
                 eq = val;
             }
         }
@@ -582,7 +613,7 @@ void step_store_census(void)
     int i;
     char msg[224];
 
-    load_cfg();
+    sp_cfg_load();        /* QM review: single idempotent parse shared with forensics */
     state_find_read();
 
     if (g_cfg_reset) {
@@ -607,13 +638,19 @@ void step_store_census(void)
         state_save();
     }
 
-    /* level: pinned cfg wins; else the ladder's stored rung (cap 3 - level 4
-     * is never automatic: mounted-partition reads stay explicit) */
+    /* level: pinned cfg wins; else the ladder's stored rung (cap 2 - QM
+     * retired levels 3/4: raw access only via explicit cfg rd=) */
     if (!g_level_pinned && g_auto_enable) {
         g_auto_active = 1;
         if (g_st.valid) g_store_level = g_st.level;
         if (g_store_level < 0) g_store_level = 0;
         if (g_store_level > 2) g_store_level = 2;   /* QM: metadata-only cap; raw needs rd= */
+    }
+    if (g_rd_name[0] && g_store_level < 1) {
+        /* cfg rd=NAME is itself an explicit escalation order: without it a
+         * fresh ladder (L0) would silently never reach the RAW-PASS */
+        g_store_level = 1;
+        log_msg("cfg: rd= implies level 1 (RAW-PASS escalation)");
     }
 
     if (g_store_level < 0) {
@@ -753,6 +790,7 @@ void step_store_census(void)
         if (g_store_level < 1 || !pOpenStore) {
             if (!pOpenStore) rep_s("open_store", "api_absent");
             if (g_store_level < 1) rep_s("escalation", "level0_metadata_only");
+            if (g_rd_name[0] && norm_eq(dev_san)) rd_skipped("level0");
             rep_i("parts_enum", 0);
             if (hStore != INVALID_HANDLE_VALUE) CloseHandle(hStore);
             continue; /* level 0: metadata only */
@@ -760,6 +798,7 @@ void step_store_census(void)
 
         if (g_skip_n && skip_hit(dev_san)) {
             rep_s("escalation", "skipped_by_cfg");
+            if (g_rd_name[0] && norm_eq(dev_san)) rd_skipped("cfg_skip");
             rep_i("parts_enum", 0);
             if (hStore != INVALID_HANDLE_VALUE) CloseHandle(hStore);
             continue;
@@ -769,6 +808,7 @@ void step_store_census(void)
                                                si.dwDeviceType, si.dwDeviceFlags);
             if (gr) {
                 rep_s("escalation", gr);
+                if (g_rd_name[0] && norm_eq(dev_san)) rd_skipped("autoguard");
                 rep_i("parts_enum", 0);
                 if (hStore != INVALID_HANDLE_VALUE) CloseHandle(hStore);
                 continue;
@@ -780,6 +820,7 @@ void step_store_census(void)
         sp_norm_name(dev_san, norm, (int)sizeof(norm));
         if (sp_learned_hit(&g_st, norm)) {
             rep_s("escalation", "skipped_learned");
+            if (g_rd_name[0] && norm_eq(dev_san)) rd_skipped("learned");
             rep_i("parts_enum", 0);
             if (hStore != INVALID_HANDLE_VALUE) CloseHandle(hStore);
             continue;
@@ -791,13 +832,17 @@ void step_store_census(void)
         lstrcpynA(msg + strlen(msg), dev_san, (int)(sizeof(msg) - strlen(msg)));
         log_msg(msg);
         hStore = pOpenStore(si.szDeviceName);
-        if (hStore == INVALID_HANDLE_VALUE) rep_err("open_store", GetLastError());
+        if (hStore == INVALID_HANDLE_VALUE) {
+            rep_err("open_store", GetLastError());
+            if (g_rd_name[0] && norm_eq(dev_san)) rd_skipped("open_failed");
+        }
         else rep_s("open_store", "ok");
 
         /* QM: explicit RAW-PASS (cfg rd=NAME) - only sanctioned raw read path */
         if (hStore != INVALID_HANDLE_VALUE && g_rd_name[0] && norm_eq(dev_san)) {
             raw_pass(dev_san, hStore, si.snNumSectors);
             rep_s("raw_pass_done", "ioctl_disk_read");
+            g_rd_seen = 1;
         }
 
         if (hStore != INVALID_HANDLE_VALUE && pFirstPart && pNextPart) {
@@ -867,6 +912,8 @@ void step_store_census(void)
     sp_note_census_done(&g_st, GetTickCount());
     state_save();
 
+    if (g_rd_name[0] && !g_rd_seen && !g_rd_flagged)
+        rep_s("rd_target_skipped_by", "target_not_in_enum");
     rep_i("stores_enum", n_stores);
     log_msg("store: census end");
 }
@@ -901,7 +948,7 @@ void store_ladder_summary(char *out, int n)
 }
 
 /* probe.c calls this after export: ok export at an auto level advances the
- * ladder one rung (cap 3) and clears false-positive strikes; either way the
+ * ladder one rung (cap 2) and clears false-positive strikes; either way the
  * session marker goes away so a clean-but-not-exported end is not blamed */
 void store_state_finish(int ok)
 {

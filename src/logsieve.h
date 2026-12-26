@@ -6,8 +6,9 @@
 #ifndef LOGSIEVE_H
 #define LOGSIEVE_H
 
-/* case-insensitive "vin" scan -> first offset, or -1. Gate for copying
- * vendor log content out of the unit (fail-closed on PII). */
+/* case-insensitive "vin" scan -> first offset, or -1. Covers ASCII and
+ * UTF-16 (LE and BE) so a UTF-16 log cannot bypass the gate. Gate for
+ * copying vendor log content out of the unit (fail-closed on PII). */
 int  ls_id_hit(const char *blob, int len);
 
 /* first printable ASCII run of head (max 12 chars) -> magic tag, "none" if

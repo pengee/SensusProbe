@@ -433,6 +433,13 @@ static void test_logsieve(void)
     CHECK(ls_id_hit("no identifiers here", 19) == -1, "sieve: clean buffer");
     CHECK(ls_id_hit("unit VIN:12345", 13) == 5, "sieve: vin offset");
     CHECK(ls_id_hit("vin lowercase", 13) == 0, "sieve: vin case-insensitive");
+    /* QM review M1: UTF-16 identity strings must hit the gate too */
+    CHECK(ls_id_hit("v\0i\0n\0more", 10) == 0, "sieve: vin utf16le");
+    CHECK(ls_id_hit("x\0V\0I\0N", 7) == 1, "sieve: vin utf16le upper");
+    CHECK(ls_id_hit("\0v\0i\0n", 6) == 0, "sieve: vin utf16be");
+    CHECK(ls_id_hit("\xFF\xFE" "V\0I\0N\0", 8) == 2, "sieve: bom + utf16le vin");
+    CHECK(ls_id_hit("a\0b\0c\0d", 7) == -1, "sieve: utf16 no vin");
+    CHECK(ls_id_hit("vin", 2) == -1, "sieve: vin truncated ascii");
 
     {
         char m[16];
