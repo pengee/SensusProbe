@@ -21,7 +21,32 @@ ver = sys.argv[1].upper()
 
 # version ledger rule: never reuse
 if LEDGER.exists() and f"| {ver} |" in LEDGER.read_text():
-    sys.exit(f"sw_version {ver} already used — see VERSIONS.md (install would be silently skipped)")
+    sys.exit(f"sw_version {ver} already used - see VERSIONS.md (install would be silently skipped)")
+
+# binary identity check (2026-12-26 lesson): SPROBE_SW_VERSION is a CMake CACHE
+# variable, so -DSPROBE_SW_VERSION only takes effect on a RECONFIGURE; the QR and
+# QS packages were built carrying the stale "QP" stamp (tile UI showed vQP, every
+# capture header reported vbf_sw_version: QP - version attribution silently dead).
+# The staged exe MUST carry exactly the v<VER> literal (tile UI "v"+stamp render
+# and the inventory header share it). Reconfigure + rebuild before packaging if
+# this trips:  cmake -S . -B build ... -DSPROBE_SW_VERSION=<VER> && cmake --build build
+import re
+exe = REPO / "pkg" / "SensusProbe.exe"
+if exe.exists():
+    blob = exe.read_bytes()
+    stamps = sorted(set(re.findall(rb"vQ[A-Z]", blob)))
+    want = f"v{ver}".encode()
+    if want not in blob:
+        sys.exit(f"STAMP CHECK FAIL: staged pkg\\SensusProbe.exe has no {want.decode()} "
+                 f"literal (found: {', '.join(s.decode() for s in stamps) or 'none'}) - "
+                 "stale CMake cache stamp. Re-run cmake configure with "
+                 f"-DSPROBE_SW_VERSION={ver} and rebuild, then re-stage and re-pack.")
+    others = [s.decode() for s in stamps if s != want]
+    if others:
+        print(f"WARN: extra vQ[A-Z] literals in staged exe: {others} (expected only "
+              f"{want.decode()}) - inspect before flashing")
+else:
+    print("WARN: pkg/SensusProbe.exe not staged - stamp NOT verified")
 
 spec = json.loads(SPEC.read_text())
 spec["version"] = ver

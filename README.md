@@ -69,6 +69,12 @@ cmake --build build
 Copy-Item build\SensusProbe.exe pkg\ ; python tools\make_manifest.py --view SensusProbe.exe --name SensusProbe --appver 1
 python tools\build_vbf.py <VER>
 ```
+**TRAP (QP-stamp leak, 2026-12-26):** `SPROBE_SW_VERSION` is a CMake **CACHE** variable -
+the `-D` only applies on a *reconfigure*. Incremental builds after a version bump silently
+keep the OLD stamp (QR and QS vbf files both shipped reporting `vQP`; the tile UI and every
+capture header lied). Always pass `-DSPROBE_SW_VERSION=<VER>` on the configure line, and
+`build_vbf.py` now refuses a staged exe whose `v<VER>` literal doesn't match the requested
+version. Cross-check after flashing too: the tile shows `v<VER>` under the icon.
 Link note: CE7's shipped `coredll.lib` here is trimmed - we link `corelib1.lib`
 (ccore CRT: div helpers, strchr, malloc) and supply our own string copy helpers:
 `lstrcpynA/W` are `sp_lcpA/W` (truncating copy, **cch = remaining capacity**) and
