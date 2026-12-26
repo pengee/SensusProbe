@@ -37,7 +37,10 @@ build exe (MSVC CE7 ARM via a local WEC7 SDK toolchain checkout)
   Since QK, the census also **shadow-mirrors every report line** into this same log
   (`shadow: section.key: value`) — a mid-census reboot now loses only the in-flight call,
   not the completed data. Level steps are chosen between stick re-insertions — no extra
-  versions burned.
+  versions burned. **Field verdict (QK run):** the eMMC (DSK0) refuses raw reads on *every*
+  path (empty reads) and partition-handle use has rebooted the unit twice - treat `level>=2`
+  on DSK0 as off-limits; `docs/field_findings_QK.md` has the full picture. Reboots can tear
+  the stick FAT: `chkdsk` it on a PC after any crash before reusing it.
 - **Every build needs a fresh 2-letter `sw_version`** — `tools/build_vbf.py`
   refuses reused versions and maintains `VERSIONS.md`.
 - `python tools/make_manifest.py --view <exe> --name <tile name> --appver N`

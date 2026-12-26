@@ -38,5 +38,9 @@ digest = hashlib.sha256(out.read_bytes()).hexdigest()
 out.with_suffix(".vbf.sha256").write_text(f"{digest}  {out.name}\n")
 
 with LEDGER.open("a", encoding="utf-8") as f:
+    # defensive: never glue our row onto a file lacking a final newline
+    # (root cause of the QK merged-row mess, 2026-12-26)
+    if LEDGER.stat().st_size and LEDGER.read_bytes()[-1:] != b"\n":
+        f.write("\n")
     f.write(f"| {ver} | {out.name} | {digest} | (fill: date, contents) |\n")
 print(f"\nOK: {out.name}  sha256={digest}\nNext: copy single VBF to FAT32 stick root, flush/eject/re-insert, re-hash vs source.")
