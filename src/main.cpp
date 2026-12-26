@@ -179,21 +179,22 @@ static void PaintStatus(QPainter &painter, const QRect &tile)
     }
     y += 44;
 
-    /* result block (wrap on spaces) */
+    /* result block (wrap on spaces; \n = hard break) */
     if (result[0]) {
         const char *p = result;
         int drawn = 0;
         while (*p && drawn < 4) {
             char line[64];
             int len = 0, take = 44, k;
-            while (p[len] && len < take) len++;
-            if (p[len]) {
-                for (k = len; k > 0 && p[k] != ' '; k--);
+            while (p[len] && len < take && p[len] != '\n') len++;
+            if (p[len] && p[len] != '\n') {
+                for (k = len; k > 0 && p[k] != ' ' && p[k] != '\n'; k--);
                 if (k > 10) len = k;
             }
             memcpy(line, p, len);
             line[len] = 0;
             p += len;
+            if (*p == '\n') p++;
             while (*p == ' ') p++;
             painter.setPen(QColor(235, 240, 248));
             painter.drawText(QPoint(24, y), QString::fromUtf8(line));

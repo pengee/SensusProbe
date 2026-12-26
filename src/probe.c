@@ -237,6 +237,19 @@ DWORD WINAPI probe_thread(LPVOID arg)
             ui_result("Export crashed - see \\Temp\\SensusProbe.log");
         store_state_finish(exp_ret);   /* QL auto-ladder: advance only on a
                                         * real DONE export */
+        if (exp_ret) {
+            /* append the ladder digest so "done" also says where the ladder
+             * stands and what the NEXT opening will do */
+            char lad[160], us[8], ur[560];
+            int a, b, c;
+            store_ladder_summary(lad, (int)sizeof(lad));
+            if (lad[0]) {
+                ui_snapshot(us, (int)sizeof(us), ur, (int)sizeof(ur), &a, &b, &c);
+                lstrcpynA(ur + strlen(ur), "\n", 640 - (int)strlen(ur));
+                lstrcpynA(ur + strlen(ur), lad, 640 - (int)strlen(ur));
+                ui_result(ur);
+            }
+        }
     } else {
         log_msg("probe: cancelled");
         store_state_finish(0);         /* hand-closed tile: no blame next boot */

@@ -550,6 +550,31 @@ void step_store_census(void)
         rep_s("learned_skip", lj);
     }
     if (g_blamed_j[0]) rep_s("blamed_last_boot", g_blamed_j);
+
+    /* tile UI: what rung are we on and what does the state remember */
+    {
+        char st[256];
+        char nb[12];
+        scpy(st, (int)sizeof(st), "store census: level ");
+        u32s((unsigned)g_store_level, nb);
+        sapp(st, (int)sizeof(st), nb);
+        sapp(st, (int)sizeof(st), g_level_pinned ? " (pinned)"
+                       : (g_auto_enable ? " (auto)" : " (manual)"));
+        if (g_st.deaths) {
+            sapp(st, (int)sizeof(st), "\ndeaths seen: ");
+            u32s((unsigned)g_st.deaths, nb);
+            sapp(st, (int)sizeof(st), nb);
+        }
+        if (g_st.learned_n) {
+            int k;
+            sapp(st, (int)sizeof(st), "\nskipping (learned): ");
+            for (k = 0; k < g_st.learned_n; k++) {
+                if (k) sapp(st, (int)sizeof(st), " ");
+                sapp(st, (int)sizeof(st), g_st.learned[k]);
+            }
+        }
+        ui_status(st);
+    }
     for (i = 0; fn_names[i]; i++) {
         (void)sres(hApi, fn_names[i], &src);
         rep_s(fn_names[i], src);
@@ -600,6 +625,17 @@ void step_store_census(void)
         scpy(msg, (int)sizeof(msg), "store breadcrumb: store record ");
         lstrcpynA(msg + strlen(msg), dev_san, (int)(sizeof(msg) - strlen(msg)));
         log_msg(msg);
+
+        {   /* tile UI: last line before a death = where it died */
+            char st[96], nb[12];
+            scpy(st, (int)sizeof(st), "store ");
+            u32s((unsigned)n_stores, nb);
+            sapp(st, (int)sizeof(st), nb);
+            sapp(st, (int)sizeof(st), ": ");
+            sapp(st, (int)sizeof(st), dev_san);
+            if (g_store_level >= 1) sapp(st, (int)sizeof(st), " - escalating");
+            ui_status(st);
+        }
 
         rep_section(dev_san);
         rep_ll("sectors", (LONGLONG)si.snNumSectors);
@@ -726,6 +762,34 @@ void step_store_census(void)
 
     rep_i("stores_enum", n_stores);
     log_msg("store: census end");
+}
+
+/* one-line ladder digest for the tile result block (probe.c appends it) */
+void store_ladder_summary(char *out, int n)
+{
+    char nb[12];
+    out[0] = 0;
+    if (!g_st.valid && !g_auto_active) return;
+    scpy(out, n, "ladder: L");
+    u32s((unsigned)g_store_level, nb);
+    sapp(out, n, nb);
+    sapp(out, n, g_level_pinned ? " pinned" : (g_auto_enable ? " auto" : " manual"));
+    if (g_st.deaths) {
+        sapp(out, n, ", deaths ");
+        u32s((unsigned)g_st.deaths, nb);
+        sapp(out, n, nb);
+    }
+    if (g_st.learned_n) {
+        int k;
+        sapp(out, n, ", learned skip");
+        for (k = 0; k < g_st.learned_n; k++) {
+            sapp(out, n, " ");
+            sapp(out, n, g_st.learned[k]);
+        }
+    }
+    if (g_st.complete) sapp(out, n, " - LADDER COMPLETE");
+    else if (g_auto_active && g_store_level >= 3) sapp(out, n, " - at cap (repeatable)");
+    else if (g_auto_active) { sapp(out, n, " - next open: L"); u32s((unsigned)(g_store_level + 1), nb); sapp(out, n, nb); }
 }
 
 /* probe.c calls this after export: ok export at an auto level advances the
