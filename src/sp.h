@@ -123,6 +123,7 @@ void step_osinfo(void);
 void step_volumes(void);
 void step_blockdev(void);
 void step_store_census(void);          /* store.c (UNICODE TU) */
+void store_state_finish(int ok);       /* store.c: post-export auto-ladder */
 void step_flash(void);
 void step_registry(void);
 void step_procs(void);

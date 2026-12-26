@@ -11,6 +11,7 @@
 #include <stdlib.h>
 
 #include "../src/sp.h"
+#include "../src/spstate.h"
 
 /* log_msg lives in log.c on the target; stub here (also captures last lines
  * so the shadow-mirror feature can be asserted) */
@@ -333,6 +334,98 @@ static void test_shadow(void)
     }
 }
 
+/* ---------------- auto-ladder state (QL) ----------------
+ * spstate.c rules: blame = pending store + ring stores inside 5 s of the
+ * last write (async signature); 2 strikes -> learned skip; persistence
+ * roundtrip through the serialized form. */
+static void test_autoladder(void)
+{
+    /* QK incident reconstruction: pending sat on DSK3 (user-mode metadata
+     * there), but DSK0's escalation completed 94 ms before death -> both
+     * must be blamed. */
+    static const char *qk =
+        "spstate v1\nlevel=3\ndeaths=1\ncomplete=0\n"
+        "pending=OpenStore DSK3\n"
+        "esc=DSK0@86431\nlast_tick=86525\n";
+    SPSTATE s;
+    char blamed[SP_MAX][SP_NAME];
+    char txt[768];
+    int n;
+
+    sp_reset(&s);
+    CHECK(sp_parse(&s, qk) == 1, "ladder: parse");
+    CHECK(s.level == 3 && s.deaths == 1, "ladder: parse fields");
+    n = sp_apply_death(&s, blamed);
+    CHECK(n == 2, "ladder: async blame = pending + window");
+    {
+        int d0 = 0, d3 = 0, i;
+        for (i = 0; i < n; i++) {
+            if (strcmp(blamed[i], "DSK0") == 0) d0 = 1;
+            if (strcmp(blamed[i], "DSK3") == 0) d3 = 1;
+        }
+        CHECK(d0 && d3, "ladder: blames exactly DSK0+DSK3");
+    }
+    CHECK(s.strike_n == 2 && sp_learned_hit(&s, "DSK0_") == 0,
+          "ladder: strike 1 not learned yet");
+
+    /* second death with the same trace -> promoted to learned skip.
+     * Field-realistic: run #2 re-escalates DSK0 (ring refills) and THEN dies
+     * at OpenStore DSK3 again. Roundtrip through serialize proves the
+     * persistence format carries strikes + pending + ring. */
+    sp_note_pending(&s, "OpenStore", "DSK0", "", 87000);
+    sp_note_escal_done(&s, "DSK0", 88000);
+    sp_note_pending(&s, "OpenStore", "DSK3", "", 88100);
+    sp_serialize(&s, txt, (int)sizeof(txt));
+    {
+        SPSTATE s2;
+        sp_reset(&s2);
+        CHECK(sp_parse(&s2, txt) == 1, "ladder: roundtrip parse");
+        CHECK(s2.strike_n == 2 && s2.level == 3, "ladder: roundtrip fields");
+        CHECK(s2.pending_op[0] && strcmp(s2.pending_op, "OpenStore") == 0,
+              "ladder: roundtrip pending");
+        n = sp_apply_death(&s2, blamed);
+        CHECK(n == 2, "ladder: second death blame");
+        CHECK(sp_learned_hit(&s2, "DSK0_") == 1 && sp_learned_hit(&s2, "DSK3") == 1,
+              "ladder: 2 strikes -> learned");
+        CHECK(sp_learned_hit(&s2, "DSK2") == 0, "ladder: innocent store stays");
+        CHECK(s2.strike_n == 0, "ladder: strike consumed on promotion");
+    }
+
+    /* window rejection: escalation 30 s old + session-level pending (export)
+     * blames no store, but the death still counts */
+    sp_reset(&s);
+    CHECK(sp_parse(&s,
+          "spstate v1\nlevel=2\ndeaths=0\ncomplete=0\n"
+          "pending=export\nesc=DSK0@56525\nlast_tick=86525\n") == 1,
+          "ladder: parse session state");
+    n = sp_apply_death(&s, blamed);
+    CHECK(n == 0 && s.deaths == 1, "ladder: old window not blamed");
+
+    /* escal_done keeps session coverage: pending hands off to NextStore */
+    sp_reset(&s);
+    sp_note_pending(&s, "OpenStore", "DSK1", "", 500);
+    sp_note_escal_done(&s, "DSK1", 600);
+    CHECK(strcmp(s.pending_op, "NextStore") == 0, "ladder: NextStore handoff");
+    n = sp_apply_death(&s, blamed);
+    CHECK(n == 1 && strcmp(blamed[0], "DSK1") == 0, "ladder: ring-only blame");
+
+    /* ring: 9 escalations -> oldest dropped, cap SP_MAX */
+    sp_reset(&s);
+    {
+        int i;
+        for (i = 0; i < 9; i++) {
+            char nm[4];
+            nm[0] = (char)('A' + i); nm[1] = 0;
+            sp_note_escal_done(&s, nm, (unsigned)(1000 * i));
+        }
+        CHECK(s.esc_n == SP_MAX && strcmp(s.esc_name[0], "B") == 0,
+              "ladder: ring drops oldest");
+    }
+
+    { char o[SP_NAME]; sp_norm_name("DSK0_", o, SP_NAME);
+      CHECK(strcmp(o, "DSK0") == 0, "ladder: name normalization"); }
+}
+
 int main(void)
 {
     printf("== SensusProbe host harness (spec 9) ==\n");
@@ -344,6 +437,7 @@ int main(void)
     test_manifest();
     test_report_json();
     test_shadow();
+    test_autoladder();
     printf(g_fail ? "\n%d FAILURES\n" : "\nALL PASS\n", g_fail);
     return g_fail ? 1 : 0;
 }

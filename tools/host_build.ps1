@@ -17,7 +17,8 @@ $sources = @(
     "$PSScriptRoot\host_test.c",
     "$PSScriptRoot\..\src\buf.c",
     "$PSScriptRoot\..\src\report.c",
-    "$PSScriptRoot\..\src\packages.c"
+    "$PSScriptRoot\..\src\packages.c",
+    "$PSScriptRoot\..\src\spstate.c"
 ) | ForEach-Object { "`"$_`"" }
 $sources = $sources -join " "
 

@@ -217,7 +217,7 @@ DWORD WINAPI probe_thread(LPVOID arg)
     }
 
     if (!InterlockedCompareExchange(&g_cancel, 0, 0)) {
-        int fin_ok = 0, exp_done = 0;
+        int fin_ok = 0, exp_done = 0, exp_ret = 0;
         ui_status("writing report...");
         log_msg("probe: report write");
         __try {
@@ -229,14 +229,17 @@ DWORD WINAPI probe_thread(LPVOID arg)
         ui_status("exporting to USB...");
         log_msg("probe: export");
         __try {
-            export_to_usb();
+            exp_ret = export_to_usb();
             exp_done = 1;
         }
         __except (log_msg("EXPORT EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
         if (!exp_done)
             ui_result("Export crashed - see \\Temp\\SensusProbe.log");
+        store_state_finish(exp_ret);   /* QL auto-ladder: advance only on a
+                                        * real DONE export */
     } else {
         log_msg("probe: cancelled");
+        store_state_finish(0);         /* hand-closed tile: no blame next boot */
         ui_result("Cancelled (tile closed early) - partial data only in \\Temp log");
     }
 

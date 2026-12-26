@@ -20,6 +20,19 @@
  * cfg key "nostore=1" skips the census entirely (kill-switch if even the
  * metadata walk proves fatal).
  *
+ * QL AUTO-LADDER (kills the per-level car trip): the app maintains its own
+ * \UH*\SensusProbe-state.txt (logic + unit tests in spstate.c) and drives the
+ * ladder itself: default = levels 0..3, one completed export advances one
+ * level per tile opening, NO cfg file needed at all. A "pending" marker is
+ * written to that file BEFORE every risky op; if the unit dies, the next boot
+ * blames the pending store PLUS every store escalated within 5 s of the last
+ * write (the QK async-corruption signature), strikes the names, and 2 strikes
+ * = permanent learned skip (report: escalation skipped_learned). cfg level=N
+ * pins the level (blame/learned stay active), auto=0 stops advancing,
+ * reset=1 wipes learned state. The app NEVER writes the user's cfg file.
+ * Hard cap: the ladder never runs level 4 - mounted-partition reads stay
+ * explicit opt-in forever.
+ *
  * HARD READ-ONLY CONTRACT regardless of level: no Mount/Dismount/Format/
  * Create/Delete/Rename/SetPartitionAttributes anywhere; partition handles are
  * only ReadFile'd - never written.
@@ -43,6 +56,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <storemgr.h>
+#include "spstate.h"
 
 typedef HANDLE (WINAPI *FN_OPENSTORE)(LPCTSTR);
 typedef HANDLE (WINAPI *FN_FINDFIRSTSTORE)(PSTOREINFO);
@@ -56,6 +70,15 @@ typedef BOOL (WINAPI *FN_GETPARTINFO)(HANDLE, PPARTINFO);
 typedef BOOL (WINAPI *FN_ISSMRUNNING)(void);
 
 static int g_store_level = 0;
+static int g_level_pinned = 0;   /* cfg level= present -> no auto advance */
+static int g_auto_enable = 1;    /* cfg auto=0 -> manual mode             */
+static int g_cfg_reset = 0;      /* cfg reset=1                           */
+static int g_auto_active = 0;    /* ladder is driving this run            */
+static SPSTATE g_st;
+static WCHAR g_state_path[64];
+static int g_have_state = 0;     /* state volume resolved                 */
+static int g_state_loaded = 0;   /* an existing file was parsed           */
+static char g_blamed_j[128];     /* joined blame names from this boot     */
 /* skip list: store names whose escalation (level>=1) must be bypassed
  * (cfg key: skip=NAME[,NAME...]; level-0 metadata always runs - proven safe) */
 static char g_skip[8][24];
@@ -213,12 +236,18 @@ static void load_cfg(void)
                 while (*val && *val != '=' && *val != '\n') val++;
                 if (*val == '=') {
                     *val = 0; val++;
-                    if (seq(eq, "level") == 0)
+                    if (seq(eq, "level") == 0) {
                         g_store_level = atoi(val);
+                        g_level_pinned = 1;
+                    }
                     else if (seq(eq, "nostore") == 0 && atoi(val) != 0)
                         g_store_level = -1;
                     else if (seq(eq, "autoguard") == 0)
                         g_autoguard = atoi(val) != 0;
+                    else if (seq(eq, "auto") == 0)
+                        g_auto_enable = atoi(val) != 0;
+                    else if (seq(eq, "reset") == 0 && atoi(val) != 0)
+                        g_cfg_reset = 1;
                     else if (seq(eq, "skip") == 0) {
                         while (*val == ' ') val++;
                         while (*val && *val != '\r' && *val != '\n' && *val != '#'
@@ -246,6 +275,75 @@ static void load_cfg(void)
         if (!g_autoguard) log_msg("cfg: autoguard=0 (manual mode)");
         return; /* first cfg found wins */
     }
+}
+
+/* ---------------- auto-ladder state file (QL) ----------------
+ * Our own file on the stick (cfg is human-owned and NEVER written here).
+ * Small text, rewritten whole + flushed at every marker - it is the crash
+ * boundary record, so nothing is buffered. */
+
+static void state_save(void)
+{
+    char txt[768];
+    HANDLE h;
+    DWORD wr;
+    if (!g_have_state) return;
+    sp_serialize(&g_st, txt, (int)sizeof(txt));
+    h = CreateFileW(g_state_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    WriteFile(h, txt, (DWORD)strlen(txt), &wr, NULL);
+    FlushFileBuffers(h);
+    CloseHandle(h);
+}
+
+static void state_find_read(void)
+{
+    WCHAR path[64];
+    int n, pass;
+
+    for (pass = 0; pass < 2; pass++) {
+        /* pass 0: existing state anywhere (read+parse). pass 1: first volume
+         * that takes us at all -> becomes the state volume (file created on
+         * first save). */
+        for (n = 0; n < 16; n++) {
+            WCHAR num[8];
+            int j = 0, i = n;
+            HANDLE h;
+            if (i >= 10) num[j++] = (WCHAR)(L'0' + i / 10);
+            num[j++] = (WCHAR)(L'0' + i % 10);
+            num[j] = 0;
+            lstrcpynW(path, L"\\UH", 4);
+            sappW(path, (int)(sizeof(path) / sizeof(WCHAR)), num);
+            sappW(path, (int)(sizeof(path) / sizeof(WCHAR)), L"\\SensusProbe-state.txt");
+            h = CreateFileW(path, pass == 0 ? GENERIC_READ : GENERIC_WRITE,
+                            FILE_SHARE_READ, NULL,
+                            pass == 0 ? OPEN_EXISTING : OPEN_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL, NULL);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            if (pass == 0) {
+                char txt[1024];
+                DWORD rd = 0;
+                ReadFile(h, txt, (DWORD)(sizeof(txt) - 1), &rd, NULL);
+                txt[rd] = 0;
+                CloseHandle(h);
+                lstrcpynW(g_state_path, path, 64);
+                g_have_state = 1;
+                sp_reset(&g_st);
+                g_state_loaded = sp_parse(&g_st, txt);
+                log_msg(g_state_loaded ? "autoladder: state loaded"
+                                       : "autoladder: state unreadable");
+                return;
+            }
+            CloseHandle(h);
+            lstrcpynW(g_state_path, path, 64);
+            g_have_state = 1;
+            sp_reset(&g_st);
+            log_msg("autoladder: state volume new");
+            return;
+        }
+    }
+    log_msg("autoladder: no state volume");
 }
 
 /* ---------------- reporting ---------------- */
@@ -281,6 +379,8 @@ static void part_raw_trial(const char *dev_san, const char *pname_san,
     lstrcpynA(msg + strlen(msg), dev_san, (int)(sizeof(msg) - strlen(msg)));
     lstrcpynA(msg + strlen(msg), "/", (int)(sizeof(msg) - strlen(msg)));
     lstrcpynA(msg + strlen(msg), pname_san, (int)(sizeof(msg) - strlen(msg)));
+    sp_note_pending(&g_st, "READ", dev_san, pname_san, GetTickCount());
+    state_save();
     log_msg(msg);
 
     kbuild(key, (int)sizeof(key), "raw_open_", -1, pname_san);
@@ -385,6 +485,39 @@ void step_store_census(void)
     char msg[224];
 
     load_cfg();
+    state_find_read();
+
+    if (g_cfg_reset) {
+        if (g_have_state && g_state_loaded) DeleteFileW(g_state_path);
+        sp_reset(&g_st);
+        log_msg("autoladder: state reset");
+    }
+
+    /* unclean end? pending still set from a previous boot -> blame + strikes */
+    if (g_st.valid && g_st.pending_op[0]) {
+        char blamed[SP_MAX][SP_NAME];
+        int nb = sp_apply_death(&g_st, blamed);
+        int i;
+        scpy(g_blamed_j, (int)sizeof(g_blamed_j), "");
+        for (i = 0; i < nb; i++) {
+            if (i) sapp(g_blamed_j, (int)sizeof(g_blamed_j), ",");
+            sapp(g_blamed_j, (int)sizeof(g_blamed_j), blamed[i]);
+        }
+        scpy(msg, (int)sizeof(msg), "autoladder: unclean end; blamed=");
+        sapp(msg, (int)sizeof(msg), g_blamed_j[0] ? g_blamed_j : "(none)");
+        log_msg(msg);
+        state_save();
+    }
+
+    /* level: pinned cfg wins; else the ladder's stored rung (cap 3 - level 4
+     * is never automatic: mounted-partition reads stay explicit) */
+    if (!g_level_pinned && g_auto_enable) {
+        g_auto_active = 1;
+        if (g_st.valid) g_store_level = g_st.level;
+        if (g_store_level < 0) g_store_level = 0;
+        if (g_store_level > 3) g_store_level = 3;
+    }
+
     if (g_store_level < 0) {
         rep_section("store_census");
         rep_s("skipped", "cfg nostore=1");
@@ -401,6 +534,22 @@ void step_store_census(void)
     rep_s("storeapi_dll", hApi ? "loaded" : "absent");
     rep_i("cfg_level", g_store_level);
     rep_i("cfg_autoguard", g_autoguard);
+    rep_s("ladder_mode", g_level_pinned ? "pinned"
+                  : (g_auto_enable ? (g_auto_active ? "auto" : "manual") : "manual"));
+    rep_i("state_valid", g_st.valid);
+    rep_i("state_deaths", g_st.deaths);
+    rep_i("state_complete", g_st.complete);
+    if (g_st.learned_n) {
+        char lj[128];
+        int i;
+        scpy(lj, (int)sizeof(lj), "");
+        for (i = 0; i < g_st.learned_n; i++) {
+            if (i) sapp(lj, (int)sizeof(lj), ",");
+            sapp(lj, (int)sizeof(lj), g_st.learned[i]);
+        }
+        rep_s("learned_skip", lj);
+    }
+    if (g_blamed_j[0]) rep_s("blamed_last_boot", g_blamed_j);
     for (i = 0; fn_names[i]; i++) {
         (void)sres(hApi, fn_names[i], &src);
         rep_s(fn_names[i], src);
@@ -426,6 +575,8 @@ void step_store_census(void)
 
     memset(&si, 0, sizeof(si));
     si.cbSize = sizeof(si);
+    sp_note_pending(&g_st, "StoreEnum", "", "", GetTickCount());
+    state_save();
     log_msg("store breadcrumb: FindFirstStore");
     rep_shadow(1);                    /* QK: from here, data is crash-safe in log */
     hSearch = pFirstStore(&si);
@@ -435,7 +586,7 @@ void step_store_census(void)
         return;
     }
     do {
-        char dev[96], dev_san[96], pname_san[96], vol_san[96], key[96];
+        char dev[96], dev_san[96], pname_san[96], vol_san[96], key[96], norm[SP_NAME];
         HANDLE hStore = INVALID_HANDLE_VALUE;
         int n_parts = 0;
 
@@ -489,6 +640,18 @@ void step_store_census(void)
             }
         }
 
+        /* QL: learned skip (crash-blamed stores) + pending marker BEFORE the
+         * first risky call on this store */
+        sp_norm_name(dev_san, norm, (int)sizeof(norm));
+        if (sp_learned_hit(&g_st, norm)) {
+            rep_s("escalation", "skipped_learned");
+            rep_i("parts_enum", 0);
+            if (hStore != INVALID_HANDLE_VALUE) CloseHandle(hStore);
+            continue;
+        }
+        sp_note_pending(&g_st, "OpenStore", norm, "", GetTickCount());
+        state_save();
+
         scpy(msg, (int)sizeof(msg), "store breadcrumb: OpenStore ");
         lstrcpynA(msg + strlen(msg), dev_san, (int)(sizeof(msg) - strlen(msg)));
         log_msg(msg);
@@ -503,6 +666,8 @@ void step_store_census(void)
             } else {
                 HANDLE hp;
                 pi->cbSize = sizeof(PARTINFO);
+                sp_note_pending(&g_st, "PartEnum", norm, "", GetTickCount());
+                state_save();
                 scpy(msg, (int)sizeof(msg), "store breadcrumb: FindFirstPartition ");
                 lstrcpynA(msg + strlen(msg), dev_san, (int)(sizeof(msg) - strlen(msg)));
                 log_msg(msg);
@@ -519,6 +684,9 @@ void step_store_census(void)
 
                     if (g_store_level >= 2 && pOpenPart && n_parts <= 8) {
                         HANDLE hPart;
+                        sp_note_pending(&g_st, "OpenPartition", norm, pname_san,
+                                        GetTickCount());
+                        state_save();
                         scpy(msg, (int)sizeof(msg), "store breadcrumb: OpenPartition ");
                         lstrcpynA(msg + strlen(msg), dev_san, (int)(sizeof(msg) - strlen(msg)));
                         lstrcpynA(msg + strlen(msg), "/", (int)(sizeof(msg) - strlen(msg)));
@@ -546,11 +714,33 @@ void step_store_census(void)
         kbuild(key, (int)sizeof(key), "parts_", -1, "enum_count");
         rep_i(key, n_parts);
         if (hStore != INVALID_HANDLE_VALUE) CloseHandle(hStore);
+        /* QL: store survived its escalation -> ring it (async blame window) */
+        sp_note_escal_done(&g_st, dev_san, GetTickCount());
+        state_save();
     } while (pNextStore(hSearch, &si));
     log_msg("store breadcrumb: FindCloseStore");
     pCloseStore(hSearch);
     rep_shadow(0);                    /* QK: risky region done; stop mirroring */
+    sp_note_census_done(&g_st, GetTickCount());
+    state_save();
 
     rep_i("stores_enum", n_stores);
     log_msg("store: census end");
+}
+
+/* probe.c calls this after export: ok export at an auto level advances the
+ * ladder one rung (cap 3) and clears false-positive strikes; either way the
+ * session marker goes away so a clean-but-not-exported end is not blamed */
+void store_state_finish(int ok)
+{
+    if (!g_have_state) return;
+    if (ok && g_auto_active) {
+        if (g_st.level < 3) g_st.level++;
+        else g_st.complete = 1;
+        g_st.strike_n = 0;
+    }
+    g_st.valid = 1;
+    g_st.pending_op[0] = g_st.pending_store[0] = g_st.pending_part[0] = 0;
+    g_st.esc_n = 0;
+    state_save();
 }

@@ -42,6 +42,7 @@ add_executable(SensusProbe
     src/graphics.c
     src/exporter.c
     src/store.c
+    src/spstate.c
 )
 
 string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")

@@ -24,23 +24,23 @@ build exe (MSVC CE7 ARM via a local WEC7 SDK toolchain checkout)
   **uninstall it on the IHU before installing the new VBF** — the installer's overwrite of the
   locked `SensusProbe.exe` image fails as a misleading *"data could not be read"*. Cold-boot is
   the fallback; `SensusProbe83-QH` (fresh slot 0x83) is the pre-built no-overwrite escape lane.
-- **Field escalation (QJ+):** `SensusProbe-cfg.txt` at stick root, plain ANSI/UTF-8-no-BOM
-  `key=value` lines: `level=N` (0-4, default 0) gates store-census escalation, `nostore=1`
-  disables it. Since QK an **auto-guard is on by default**: level>=1 never escalates stores
-  whose level-0 metadata already marks them hostile-or-pointless — zero geometry (no media)
-  or optical type (DVD/CDROM/ATAPI), e.g. the internal DSK4 drive. Reason is reported per
-  store as `escalation: skipped_auto_*`; disable with `autoguard=0` for full manual control.
-  `skip=NAME[,NAME]` is the targeted manual override, kept for a killer auto-detection
-  cannot name (e.g. `skip=DSK0`) — it is NOT needed for DSK4 anymore.
-  The store run log writes a `store breadcrumb:` line BEFORE every external call, so a hard
-  crash (QI rebooted the IHU via mounted-partition raw reads) localizes to the last line.
-  Since QK, the census also **shadow-mirrors every report line** into this same log
-  (`shadow: section.key: value`) — a mid-census reboot now loses only the in-flight call,
-  not the completed data. Level steps are chosen between stick re-insertions — no extra
-  versions burned. **Field verdict (QK run):** the eMMC (DSK0) refuses raw reads on *every*
-  path (empty reads) and partition-handle use has rebooted the unit twice - treat `level>=2`
-  on DSK0 as off-limits; `docs/field_findings_QK.md` has the full picture. Reboots can tear
-  the stick FAT: `chkdsk` it on a PC after any crash before reusing it.
+- **Store-census auto-ladder (QL+):** no cfg file needed. The app keeps its own
+  `\UH*\SensusProbe-state.txt` and advances the escalation ladder (level 0->3) one rung per
+  *completed export* - so simply opening the tile repeatedly walks the whole ladder; every risky
+  op is preceded by a "pending" marker, and if the unit dies, the next boot automatically blames
+  the pending store plus anything escalated within 5 s (async-corruption signature): two strikes
+  on a store = permanent learned skip. Level 4 (mounted-partition reads) is NEVER automatic.
+  Optional `SensusProbe-cfg.txt` (ANSI, `key=value`) stays human-owned and overrides: `level=N`
+  pins the rung, `nostore=1` disables the census, `skip=NAME[,NAME]` manual store bypass,
+  `autoguard=0` disables the optical/no-media guard, `auto=0` stops advancing, `reset=1` wipes
+  learned skips.
+  Diagnostics on the same stick, both reboot-surviving: `store breadcrumb:` lines name the last
+  call attempted, `shadow: section.key: value` lines carry every result as it happened, and
+  `autoladder:` lines record blame/learn decisions. **Field verdict (QK run):** the eMMC (DSK0)
+  refuses raw reads on *every* path (empty reads) and partition-handle use has rebooted the unit
+  twice - the ladder's cap and learned-skip machinery exist for exactly that; `docs/field_findings_QK.md`
+  has the full picture. Reboots can tear the stick FAT: `chkdsk` it on a PC after any crash
+  before reusing it.
 - **Every build needs a fresh 2-letter `sw_version`** — `tools/build_vbf.py`
   refuses reused versions and maintains `VERSIONS.md`.
 - `python tools/make_manifest.py --view <exe> --name <tile name> --appver N`
