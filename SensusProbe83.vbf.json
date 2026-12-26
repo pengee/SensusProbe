@@ -1,0 +1,33 @@
+{
+  "_comment": "CONTROL/FALLBACK package: identical SensusProbe software under fresh identity 0x00000083 (new folder -> immune to any 0x82 slot corruption or exe-image lock). Tile shows 'SensusProbe B'.",
+  "dest": "HDD4\\z\\..\\..\\HDD3\\Qt\\0x00000083\\app\\",
+  "part_number": "32218469",
+  "version": "QH",
+  "ecu_address": "0x1201",
+  "files": [
+    {
+      "name": "ManifestFile.ini",
+      "path": "pkg/ManifestFile-083.ini"
+    },
+    {
+      "name": "SensusProbe.exe",
+      "path": "pkg/SensusProbe.exe"
+    },
+    {
+      "name": "icon.png",
+      "path": "pkg/icon.png"
+    },
+    {
+      "name": "otaicon.png",
+      "path": "pkg/otaicon.png"
+    },
+    {
+      "name": "miniicon.png",
+      "path": "pkg/miniicon.png"
+    },
+    {
+      "name": "tile.png",
+      "path": "pkg/tile.png"
+    }
+  ]
+}

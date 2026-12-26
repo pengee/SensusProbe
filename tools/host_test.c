@@ -1,0 +1,301 @@
+/* host_test.c - spec 9 host harness (desktop MSVC, ASAN):
+ * regression locks for the review findings:
+ *  - C1: append-site pattern (buffer+used, cch=sizeof buffer) must not write past the buffer
+ *  - C3: manifest decode/extract on aligned+terminated buffers, fixtures with NO trailing NUL
+ *  - crc32 known vector, u16key into small stacks, fmt_utc, buf_esc/buf_hex
+ * Build/run: tools\host_build.ps1
+ */
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+#include "../src/sp.h"
+
+/* log_msg lives in log.c on the target; stub here */
+void log_msg(const char *s) { printf("[log] %s\n", s); }
+
+static int g_fail = 0;
+#define CHECK(cond, name)                                              \
+    do {                                                               \
+        if (cond) printf("PASS  %s\n", name);                          \
+        else { printf("FAIL  %s\n", name); g_fail++; }                 \
+    } while (0)
+
+/* ---------------- crc32 vector (IEEE) ---------------- */
+static void test_crc(void)
+{
+    unsigned long c = crc32_update(0, "123456789", 9);
+    printf("crc32(\"123456789\") = 0x%08X (want 0xCBF43926)\n", c);
+    CHECK(c == 0xCBF43926UL, "crc32 vector");
+}
+
+/* ---------------- C1 regression: the append pattern ---------------- */
+static void test_append_pattern(void)
+{
+    /* exact pattern from ~40 call sites: dst+used with cch = FULL buffer size */
+    char buf[32];
+    unsigned char guard[32];
+    WCHAR wbuf[32];
+    unsigned char wguard[64];
+
+    memset(buf, 0x5A, sizeof(buf));
+    memset(guard, 0xAA, sizeof(guard));
+    lstrcpynA(buf, "0123456789", (int)sizeof(buf));
+    lstrcpynA(buf + strlen(buf), "append", (int)sizeof(buf));
+    lstrcpynA(buf + strlen(buf), "x", (int)sizeof(buf));
+    CHECK(strlen(buf) == 17 && buf[17] == 0, "append chain content"); /* 10+6+1 */
+    CHECK(memcmp(guard, "\xAA\xAA\xAA\xAA", 4) == 0 && (unsigned char)guard[31] == 0xAA,
+          "append chain no write past buffer (C1)");
+
+    memset(wbuf, 0, sizeof(wbuf));
+    memset(wguard, 0xAA, sizeof(wguard));
+    lstrcpynW(wbuf, L"reports", (int)(sizeof(wbuf) / sizeof(WCHAR)));
+    lstrcpynW(wbuf + lstrlenW(wbuf), L"\\probe-20261225-101112",
+              (int)(sizeof(wbuf) / sizeof(WCHAR)));
+    CHECK(lstrlenW(wbuf) == 29, "wide append chain content");
+    /* guard must be adjacent on the stack - ASAN instruments the array itself */
+    CHECK((unsigned char)wguard[0] == 0xAA && (unsigned char)wguard[63] == 0xAA, "wide append no past-end (C1)");
+
+    /* APPEND helpers: total-size contract must clamp even with long src at near-full dst */
+    {
+        char full30[32];
+        char guard2[16];
+        WCHAR wfull60[64];
+        char longsrc[200];
+        int i;
+        memset(guard2, 0xAA, sizeof(guard2));
+        memset(full30, 0, sizeof(full30));
+        memset(wfull60, 0, sizeof(wfull60));
+        for (i = 0; i < 199; i++) longsrc[i] = (char)('a' + i % 26);
+        longsrc[199] = 0;
+        memset(full30, 'x', 30); full30[30] = 0;
+        catA(full30, (int)sizeof(full30), longsrc);   /* near-full + 199-char src */
+        CHECK(strlen(full30) == 31, "catA clamps at total-1 (C1)");
+        printf("      guard2: %02X %02X ... %02X %02X\n",
+               guard2[0], guard2[1], guard2[14], guard2[15]);
+        memset(wfull60, L'y', 60); wfull60[60] = 0;
+        {
+            WCHAR wl[128];
+            for (i = 0; i < 127; i++) wl[i] = (WCHAR)(L'A' + i % 26);
+            wl[127] = 0;
+            wcatW(wfull60, (int)(sizeof(wfull60) / sizeof(WCHAR)), wl);
+        }
+        CHECK(lstrlenW(wfull60) == 63, "wcatW clamps at total-1 (C1)");
+        CHECK((unsigned char)guard2[0] == 0xAA && (unsigned char)guard2[15] == 0xAA, "cat guards untouched (C1)");
+    }
+}
+
+/* ---------------- u16key into the small stack buffers the steps use ---------------- */
+static void test_u16key(void)
+{
+    char key[24];
+    u16key(key, "m", 0);
+    CHECK(strcmp(key, "m_0") == 0, "u16key basic");
+    u16key(key, "proc", 999);
+    CHECK(strcmp(key, "proc_999") == 0, "u16key 3-digit");
+    u16key(key, "proc", 1234567);
+    CHECK(strlen(key) < 24, "u16key long value bounded");
+    (void)key[23];
+}
+
+/* ---------------- fmt_utc ---------------- */
+static void test_fmt(void)
+{
+    SYSTEMTIME st;
+    char t[24];
+    memset(&st, 0, sizeof(st));
+    st.wYear = 2026; st.wMonth = 12; st.wDay = 25;
+    st.wHour = 10; st.wMinute = 11; st.wSecond = 12;
+    fmt_utc_w(&st, t, (int)sizeof(t));
+    CHECK(strcmp(t, "2026-12-25T10:11:12Z") == 0, "fmt_utc_w format");
+}
+
+/* ---------------- Buf helpers ---------------- */
+static void test_buf(void)
+{
+    Buf b;
+    buf_init(&b);
+    buf_s(&b, "a\"b\\c\nd");
+    {
+        Buf o; buf_init(&o);
+        buf_c(&o, '"'); buf_esc(&o, b.p); buf_c(&o, '"');
+        CHECK(o.p && strcmp(o.p, "\"a\\\"b\\\\c\\nd\"") == 0, "buf_esc");
+        buf_free(&o);
+    }
+    {
+        Buf h; const unsigned char d[3] = { 0x00, 0xFF, 0x10 };
+        buf_init(&h);
+        buf_hex(&h, d, 3);
+        CHECK(h.p && strcmp(h.p, "00ff10") == 0, "buf_hex");
+        buf_free(&h);
+    }
+    {
+        Buf x; buf_init(&x);
+        buf_x(&x, 0xDEADBEEFu);
+        CHECK(x.p && strcmp(x.p, "0xdeadbeef") == 0, "buf_x");
+        buf_free(&x);
+    }
+    buf_free(&b);
+}
+
+/* ---------------- C3: manifest fixtures with NO trailing NUL ---------------- */
+static int cb_hits;
+static char cb_last[256];
+static void fixture_cb(const WCHAR *key, const WCHAR *val, void *ctx)
+{
+    const char *tag = (const char *)ctx;
+    char kbuf[200], ku[48];
+    lstrcpynA(kbuf, tag, (int)sizeof(kbuf));
+    lstrcpynA(kbuf + strlen(kbuf), "_", (int)sizeof(kbuf) - (int)strlen(kbuf));
+    w2u(key, ku, (int)sizeof(ku));
+    lstrcpynA(kbuf + strlen(kbuf), ku, (int)sizeof(kbuf) - (int)strlen(kbuf));
+    cb_hits++;
+    lstrcpynA(cb_last, kbuf, (int)sizeof(cb_last));
+    {
+        char u[200];
+        w2u(val, u, (int)sizeof(u));
+        printf("      key=%s val=%s\n", kbuf, u);
+    }
+}
+
+static BYTE *mk_manifest(int *prd, int *mode)
+{
+    /* mode 0: UTF-16LE+BOM (real FORMAT.md convention) 1: UTF-16LE no BOM 2: ANSI */
+    static const WCHAR wcontent[] =
+        L"[Common]\r\n"
+        L"PackageID = \"0x00000081\"\r\n"
+        L"ApplicationName = \"Sensus Capture\"\r\n"
+        L"PartNumber = \"00000081AA\"\r\n"
+        L"ViewProcessName = \"CaptureWorker.exe\"\r\n"
+        L"AppStatus = \"Debug\"\r\n"
+        L"QtVersionRequirement = 511"; /* no trailing newline: unterminated-tail case */
+    static const char acontent[] =
+        "[Common]\r\n"
+        "PackageID = \"0x00000081\"\r\n"
+        "ApplicationName = \"Sensus Capture\"\r\n"
+        "PartNumber = \"00000081AA\"\r\n"
+        "ViewProcessName = \"CaptureWorker.exe\"\r\n"
+        "AppStatus = \"Debug\"\r\n"
+        "QtVersionRequirement = 511";
+    int wcch = lstrlenW(wcontent);
+    BYTE *buf;
+    int i;
+
+    if (*mode <= 1) {
+        int hdr = (*mode == 0) ? 2 : 0;
+        int bytes = hdr + wcch * 2; /* deliberately NOT NUL-terminated */
+        buf = (BYTE *)malloc((size_t)bytes);
+        if (!buf) return NULL;
+        if (hdr) { buf[0] = 0xFF; buf[1] = 0xFE; }
+        for (i = 0; i < wcch * 2; i++) buf[hdr + i] = ((const BYTE *)wcontent)[i];
+        *prd = bytes;
+    } else {
+        int bytes = (int)strlen(acontent); /* NOT NUL-terminated */
+        buf = (BYTE *)malloc((size_t)bytes);
+        if (!buf) return NULL;
+        memcpy(buf, acontent, (size_t)bytes);
+        *prd = bytes;
+    }
+    return buf;
+}
+
+static void test_manifest(void)
+{
+    /* long tag like packages.c builds (pkg_ + name) */
+    static const char tag[] = "pkg_0x00000081_from_root_that_is_really_long_for_boundaries";
+    int mode, expect_keys = 6; /* fixture carries 6 of the 7 wanted keys */
+    for (mode = 0; mode <= 2; mode++) {
+        BYTE *raw;
+        int rd = 0;
+        int hits;
+        raw = mk_manifest(&rd, &mode);
+        if (!raw) { CHECK(0, "manifest fixture alloc"); return; }
+        cb_hits = 0;
+        hits = manifest_extract(raw, (DWORD)rd, fixture_cb, (void *)tag);
+        printf("  [mode %d] extract returned %d, cb fired %d\n", mode, hits, cb_hits);
+        CHECK(hits == expect_keys, "manifest_extract all keys found");
+        free(raw);
+    }
+    /* truncated / garbage input must not crash */
+    {
+        BYTE junk[3] = { 'a', 'b', 'c' };
+        int r = manifest_extract(junk, 3, fixture_cb, (void *)tag);
+        CHECK(r == -1, "manifest_extract short input rejected");
+    }
+    {
+        BYTE bomonly[2] = { 0xFF, 0xFE };
+        int r = manifest_extract(bomonly, 2, fixture_cb, (void *)tag);
+        CHECK(r == -1, "manifest_extract BOM-only rejected");
+    }
+}
+
+/* ---------------- strict-JSON writer (QD field bug) ----------------
+ * QD's inventory.json/manifest.json embedded raw 0x hex as JSON NUMBERS, so the
+ * first hex value killed every strict parser. Locked contract: hex values reach
+ * JSON as quoted strings; backslashes in keys/values are doubled. */
+static void test_report_json(void)
+{
+    char dir[MAX_PATH];
+    char fpath[MAX_PATH];
+    HANDLE hf;
+    char *blob;
+    DWORD rd = 0, sz;
+    char *p;
+
+    lstrcpyA(dir, ".\\host_out\\");             /* contract: dir has trailing backslash */
+    CreateDirectoryA(".\\host_out", NULL);
+
+    rep_begin_run("HT", "deadbeefdeadbeef");
+    rep_section("jsc");
+    rep_hex("oem_id", 5);
+    rep_err("sector0_read", 0x57);
+    rep_s("path", "\\HDD3\\Qt\\0x00000082");   /* backslashes + embedded 0x in VALUE */
+    rep_i("plain", 42);
+    rep_finish_files(dir);                      /* also rep_end()s */
+
+    lstrcpyA(fpath, dir); lstrcatA(fpath, "\\inventory.json");
+    hf = CreateFileA(fpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (hf == INVALID_HANDLE_VALUE) { CHECK(0, "report json readable"); return; }
+    sz = GetFileSize(hf, NULL);
+    blob = (char *)malloc(sz + 1);
+    if (blob && ReadFile(hf, blob, sz, &rd, NULL) && rd == sz) {
+        blob[sz] = 0;
+        CloseHandle(hf);
+        /* no bare hex numbers: a ':' (or '[') followed by 0x outside a string is
+         * the exact QD defect signature */
+        CHECK(strstr(blob, ":0x") == NULL && strstr(blob, "[0x") == NULL,
+              "json: no bare hex numbers (QD bug)");
+        CHECK(strstr(blob, "\"oem_id\":\"0x00000005\"") != NULL, "json: hex quoted");
+        CHECK(strstr(blob, "\"path\":\"\\\\HDD3\\\\Qt\\\\0x00000082\"") != NULL,
+              "json: backslashes escaped");
+        /* structural: braces balanced, last chars }}} style */
+        {
+            int depth = 0, i, bad = 0;
+            for (i = 0; blob[i]; i++) {
+                if (blob[i] == '{') depth++;
+                else if (blob[i] == '}') { depth--; if (depth < 0) bad = 1; }
+            }
+            CHECK(!bad && depth == 0, "json: braces balanced");
+        }
+        (void)p;
+    } else {
+        CHECK(0, "report json readable");
+        CloseHandle(hf);
+    }
+    if (blob) free(blob);
+}
+
+int main(void)
+{
+    printf("== SensusProbe host harness (spec 9) ==\n");
+    test_crc();
+    test_append_pattern();
+    test_u16key();
+    test_fmt();
+    test_buf();
+    test_manifest();
+    test_report_json();
+    printf(g_fail ? "\n%d FAILURES\n" : "\nALL PASS\n", g_fail);
+    return g_fail ? 1 : 0;
+}

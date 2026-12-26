@@ -1,0 +1,9 @@
+.vs/
+pkg/*.exe
+*.vbf
+*.vbf.sha256
+build/
+__pycache__/
+
+
+tools/host_out/
