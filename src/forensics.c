@@ -104,7 +104,10 @@ static int name_wanted(const WCHAR *name)
 static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
                      FILETIME ft, int forced)
 {
-    int gi = g_fg_grabbed + g_fg_blocked;
+    static int g_fg_attempt;   /* QN: unique key per attempt, incl. failures
+                                * (old gi=grabbed+blocked made every open
+                                * failure overwrite g0_*) */
+    int gi = g_fg_attempt;
     char key[24], act[48], mag[16];
     HANDLE h;
     unsigned char *buf;
@@ -112,6 +115,8 @@ static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
     int hit;
 
     (void)forced;
+    if (gi >= FG_MAX_FILES) return;
+    g_fg_attempt++;
     if (already_seen(san)) return;
     kbuild(key, (int)sizeof(key), "g", gi, "_path");   rep_s(key, san);
     kbuild(key, (int)sizeof(key), "g", gi, "_bytes");  rep_ll(key, (LONGLONG)size);
@@ -119,7 +124,6 @@ static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
     rep_ll(key, ((LONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
     mark_seen(san);
 
-    if (gi >= FG_MAX_FILES) return;
     if (size == 0 || size > 0xFFFFFFFFull) {
         kbuild(key, (int)sizeof(key), "g", gi, "_action"); rep_s(key, "skipped_size");
         return;
@@ -133,10 +137,13 @@ static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
     if (!buf) { rep_err("fg_alloc", 0); return; }
     want = (size > FG_FILE_CAP) ? FG_FILE_CAP : (DWORD)size;
 
+    /* QN FIX: FILE_ATTRIBUTE_NORMAL may not be OR'd with anything - that
+     * combination failed every grab on the unit with ERROR_INVALID_PARAMETER
+     * (0x57). Attribute-less open + sequential hint is what CE7 accepts. */
     h = CreateFileW(pathw, GENERIC_READ,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                     NULL, OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+                    FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         kbuild(key, (int)sizeof(key), "g", gi, "_action");
         rep_err(key, GetLastError());

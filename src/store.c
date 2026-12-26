@@ -563,6 +563,10 @@ static void raw_pass(const char *dev_san, HANDLE hStore, ULONGLONG total_sectors
                 kbuild(key, (int)sizeof(key), "ce_gpt_backup_tail_", -1, dev_san);
                 rep_ok(key, 1);
             }
+            /* QN: export the tail too - for DSK0 this is the HPA / backup-GPT
+             * evidence and a crc alone cannot be inspected PC-side */
+            kbuild(key, (int)sizeof(key), dev_san, -1, "_tail8.bin");
+            rep_ok("tail_blob_written", rep_add_file(g_report_dir, key, b4, 4096));
         } else {
             kbuild(key, (int)sizeof(key), "ce_tail_read_", -1, dev_san);
             rep_err(key, err);
