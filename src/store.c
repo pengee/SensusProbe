@@ -623,6 +623,40 @@ static int sg_read(HANDLE hStore, DWORD start_sec, DWORD nsec,
     return ok ? 1 : 0;
 }
 
+/* QS (third-party cross-intel, ihu-emmc-dump): a community dumper that read
+ * the WHOLE 6560 MiB DSK0 on a 3.2 measured that the eMMC driver path
+ * accepts only 4 sectors (2 KiB) per IOCTL_DISK_READ - alignment did not
+ * raise the ceiling (their dump.c comment). QM proved 16 sectors work on
+ * DSK1_ (USB driver), so the ceiling is per-store. Ladder, mirroring their
+ * field-proven read_chunk(): whole request once -> 4-sector chunks ->
+ * single sectors (with retries) -> zero-fill + count. Blob layout is
+ * unchanged; a partially unreadable blob still ships, bad count reported. */
+static int sg_read_ladder(HANDLE hStore, DWORD start_sec, DWORD nsec,
+                          unsigned char *buf, DWORD *bad_out, DWORD *err_out)
+{
+    DWORD sec;
+    int tried, ok = 0;
+
+    *bad_out = 0;
+    for (tried = 0; tried < 2 && !ok; tried++)     /* fast path first: QM
+                                                    * proved 16-sector reads
+                                                    * work on some drivers */
+        ok = sg_read(hStore, start_sec, nsec, buf, err_out);
+    if (ok) return 1;
+
+    /* capped/rejecting driver: per-sector (our blobs are <=16 sectors, so
+     * the intermediate 4-sector stage would save at most a dozen IOCTLs) */
+    for (sec = 0; sec < nsec; sec++) {
+        int t, ok1 = 0;
+        for (t = 0; t < 3 && !ok1; t++)
+            ok1 = sg_read(hStore, start_sec + sec, 1, buf + sec * 512u, err_out);
+        if (ok1) continue;
+        memset(buf + sec * 512u, 0, 512);
+        (*bad_out)++;
+    }
+    return *bad_out < nsec;
+}
+
 /* One RAW-PASS on the cfg rd= store: head 16 sectors (+MBR/GPT/hole decode),
  * tail 8 sectors, and the 3.0 user-area probe LBA. Evidence blobs go to the
  * capture folder; the stick pass doubles as the positive control (its MBR +
@@ -644,7 +678,12 @@ static void raw_pass(const char *dev_san, HANDLE hStore, ULONGLONG total_sectors
     if (!b8 || !b4) { rep_err("rawpass_alloc", 0); if (b8) VirtualFree(b8, 0, MEM_RELEASE); if (b4) VirtualFree(b4, 0, MEM_RELEASE); return; }
 
     /* ---- head 16 sectors ---- */
-    if (sg_read(hStore, 0, 16, b8, &err)) {
+    {
+        DWORD bad = 0;
+    if (sg_read_ladder(hStore, 0, 16, b8, &bad, &err)) {
+        kbuild(key, (int)sizeof(key), "ce_head_bad_", -1, dev_san);
+        rep_i(key, (int)bad);       /* QS: zero-filled unreadables (their
+                                     * full dump hit 16386 near the start) */
         kbuild(key, (int)sizeof(key), "ce_head_crc_", -1, dev_san);
         rep_hex(key, crc32_update(0, b8, 8192));
         kbuild(key, (int)sizeof(key), "ce_mbr_sig_", -1, dev_san);
@@ -671,10 +710,14 @@ static void raw_pass(const char *dev_san, HANDLE hStore, ULONGLONG total_sectors
         kbuild(key, (int)sizeof(key), "ce_head_read_", -1, dev_san);
         rep_err(key, err);
     }
+    }
 
     /* ---- tail 8 sectors (sector-space is DWORD; skip if store > 2 TiB) ---- */
     if (total_sectors > 16 && total_sectors < 0x100000000ull) {
-        if (sg_read(hStore, (DWORD)(total_sectors - 8), 8, b4, &err)) {
+        DWORD bad = 0;
+        if (sg_read_ladder(hStore, (DWORD)(total_sectors - 8), 8, b4, &bad, &err)) {
+            kbuild(key, (int)sizeof(key), "ce_tail_bad_", -1, dev_san);
+            rep_i(key, (int)bad);
             kbuild(key, (int)sizeof(key), "ce_tail_crc_", -1, dev_san);
             rep_hex(key, crc32_update(0, b4, 4096));
             if (memcmp(b4, "EFI PART", 8) == 0) {
@@ -691,11 +734,33 @@ static void raw_pass(const char *dev_san, HANDLE hStore, ULONGLONG total_sectors
         }
     }
 
-    /* ---- 3.0 user-area probe (SensusCapture-RE constant 11763712) ---- */
+    /* ---- user-area probe LBA 11763712 (SensusCapture-RE 3.0 constant;
+     * ihu-emmc-dump's NAND_MAP puts this LBA exactly 52 frame slots (8192
+     * sectors/slot) into RAMIMAGE2 -> on 3.2 expect a frame header, NOT a
+     * 3.0 blob; decoded on-device as the cross-check of their constants) -- */
     if (total_sectors > 11763712ull + 8) {
-        if (sg_read(hStore, 11763712, 8, b4, &err)) {
+        DWORD bad = 0;
+        if (sg_read_ladder(hStore, 11763712, 8, b4, &bad, &err)) {
+            kbuild(key, (int)sizeof(key), "ce_probe30_bad_", -1, dev_san);
+            rep_i(key, (int)bad);
             kbuild(key, (int)sizeof(key), "ce_probe30_crc_", -1, dev_san);
             rep_hex(key, crc32_update(0, b4, 4096));
+            if (bad < 8) {   /* header sector actually readable */
+                unsigned c32 = 0, usize = 0, fsize = 0;
+                memcpy(&c32, b4, 4); memcpy(&usize, b4 + 4, 4);
+                memcpy(&fsize, b4 + 8, 4);
+                kbuild(key, (int)sizeof(key), "ce_probe30_fsize_", -1, dev_san);
+                rep_hex(key, fsize);
+                kbuild(key, (int)sizeof(key), "ce_probe30_usize_", -1, dev_san);
+                rep_hex(key, usize);
+                kbuild(key, (int)sizeof(key), "ce_probe30_sum32_", -1, dev_san);
+                rep_hex(key, c32);   /* PC-side: verify vs full-slot sum32 */
+                /* plausibility only: their frame_at() also sum32-checks the
+                 * whole 4 MiB slot, impossible from an 8-sector blob */
+                kbuild(key, (int)sizeof(key), "ce_probe30_framehdr_", -1, dev_san);
+                rep_ok(key, fsize > 12 && fsize <= 0x400000u
+                                 && usize > 0 && usize <= 64u * 1024u * 1024u);
+            }
             kbuild(key, (int)sizeof(key), dev_san, -1, "_probe30.bin");
             rep_ok("probe30_blob_written", rep_add_file(g_report_dir, key, b4, 4096));
         } else {
