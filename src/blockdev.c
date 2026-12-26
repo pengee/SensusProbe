@@ -668,6 +668,54 @@ static void probe_device(const WCHAR *pfx, int index)
             rep_err("ce_getinfo", GetLastError());
         }
     }
+    /* QS: gated eMMC identity (third-party-proven pattern, ihu-emmc-dump).
+     * IOCTL_DISK_DEVICE_INFO (0x71800, STORAGEDEVICEINFO in lpInBuffer)
+     * asks the driver to name itself; ONLY when the profile is "MMCDisk"
+     * we send mmc.dll's custom 0x24000 = cached CID (40B) + CSD (80B),
+     * Ghidra-verified read-only by them on SWDL 09.54. Forbidden by policy:
+     * mmc.dll CMD6 SWITCH (device type 4, function 0 = 0x00040000) -
+     * programs EXT_CSD partitioning, ONE-TIME. Also never probe ata_hdd's
+     * private codes (theirs are dangerous per same review). */
+    {
+        struct { DWORD cb; WCHAR prof[32]; DWORD dc, dt, df; } sdi;   /* 80 B */
+        DWORD got3 = 0;
+        memset(&sdi, 0, sizeof(sdi));
+        sdi.cb = (DWORD)sizeof(sdi);
+        if (DeviceIoControl(h, 0x00071800 /* IOCTL_DISK_DEVICE_INFO */,
+                            &sdi, (DWORD)sizeof(sdi), NULL, 0, &got3, NULL)) {
+            char pa[40];
+            int j;
+            for (j = 0; j < 32 && sdi.prof[j]; j++)
+                pa[j] = (sdi.prof[j] < 0x100) ? (char)sdi.prof[j] : '?';
+            pa[j] = 0;
+            rep_s("ce_profile", pa);
+            for (j = 0; pa[j]; j++)
+                if (pa[j] >= 'a' && pa[j] <= 'z') pa[j] = (char)(pa[j] - 32);
+            if (j == 7 && pa[0] == 'M' && pa[1] == 'M' && pa[2] == 'C'
+                    && pa[3] == 'D' && pa[4] == 'I' && pa[5] == 'S'
+                    && pa[6] == 'K') {
+                unsigned char cbuf[120];
+                char hb[3 * 120];
+                int o = 0;
+                static const char hx[] = "0123456789ABCDEF";
+                if (DeviceIoControl(h, 0x00024000 /* mmc CID+CSD query */,
+                                    NULL, 0, cbuf, (DWORD)sizeof(cbuf),
+                                    &got3, NULL) && got3 >= 40) {
+                    for (j = 0; j < (int)got3 && o < (int)sizeof(hb) - 3; j++) {
+                        hb[o++] = hx[cbuf[j] >> 4];
+                        hb[o++] = hx[cbuf[j] & 15];
+                    }
+                    hb[o] = 0;
+                    rep_s("ce_mmc_cid_csd_hex", hb);
+                    rep_i("ce_mmc_cid_csd_bytes", (int)got3);
+                } else {
+                    rep_err("ce_mmc_cid_csd", GetLastError());
+                }
+            }
+        } else {
+            rep_err("ce_device_info", GetLastError());
+        }
+    }
     {
         struct { DWORD start, nsec, nsg, status; void *cb;
                  struct { unsigned char *b; DWORD l; } sg; } rq;

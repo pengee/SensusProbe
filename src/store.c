@@ -115,6 +115,11 @@ typedef BOOL (WINAPI *FN_ISSMRUNNING)(void);
 
 static int g_store_level = 0;
 static int g_level_pinned = 0;   /* cfg level= present -> no auto advance */
+/* QS: cfg probe= follow-ups + raw-done flag for ladder fast-forward */
+static DWORD g_probe_lba[8];
+static int   g_probe_n;
+static int   g_probe_tailscan;
+static int   g_rd_done;
 static int g_auto_enable = 1;    /* cfg auto=0 -> manual mode             */
 static int g_cfg_reset = 0;      /* cfg reset=1                           */
 static int g_auto_active = 0;    /* ladder is driving this run            */
@@ -474,6 +479,28 @@ static void load_cfg(void)
                             while (*val == ',' || *val == ' ' || *val == '\t') val++;
                         }
                     }
+                    else if (seqi(eq, "probe") == 0) {
+                        /* QS: follow-ups after RAW-PASS. Value is either
+                         * 'tailscan' (walk the MBR-derived OS tail in
+                         * 8192-sector frame slots hunting third-party-style
+                         * table headers) or up to 8 comma-separated LBAs
+                         * (4 KiB blob + header decode each). */
+                        char *pv = val;
+                        while (*pv == ' ' || *pv == '\t') pv++;
+                        if (seqi(pv, "tailscan") == 0) {
+                            g_probe_tailscan = 1;
+                        } else {
+                            while (*pv && g_probe_n < 8) {
+                                DWORD v = 0, dig = 0;
+                                while (*pv >= '0' && *pv <= '9') {
+                                    v = v * 10u + (DWORD)(*pv - '0'); dig++; pv++;
+                                }
+                                if (dig) g_probe_lba[g_probe_n++] = v;
+                                while (*pv && *pv != ',') pv++;
+                                if (*pv == ',') pv++;
+                            }
+                        }
+                    }
                     eq = resume;   /* next line after this key=value */
                 } else if (!*val) break;
                 else { eq = val + 1; continue; } /* junk line without '=': skip */
@@ -657,6 +684,12 @@ static int sg_read_ladder(HANDLE hStore, DWORD start_sec, DWORD nsec,
     return *bad_out < nsec;
 }
 
+static unsigned ld32le(const unsigned char *p)
+{
+    return (unsigned)p[0] | ((unsigned)p[1] << 8)
+         | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
+}
+
 /* One RAW-PASS on the cfg rd= store: head 16 sectors (+MBR/GPT/hole decode),
  * tail 8 sectors, and the 3.0 user-area probe LBA. Evidence blobs go to the
  * capture folder; the stick pass doubles as the positive control (its MBR +
@@ -666,6 +699,7 @@ static void raw_pass(const char *dev_san, HANDLE hStore, ULONGLONG total_sectors
     char key[96], msg[200];
     unsigned char *b8, *b4;
     DWORD err = 0;
+    int i;
 
     scpy(msg, (int)sizeof(msg), "store breadcrumb: RAW-PASS(IOCTL_DISK_READ) ");
     sapp(msg, (int)sizeof(msg), dev_san);
@@ -766,6 +800,80 @@ static void raw_pass(const char *dev_san, HANDLE hStore, ULONGLONG total_sectors
         } else {
             kbuild(key, (int)sizeof(key), "ce_probe30_read_", -1, dev_san);
             rep_err(key, err);
+        }
+    }
+
+    /* ---- QS: cfg probe= individual LBAs (4 KiB blob + frame decode) ---- */
+    for (i = 0; i < g_probe_n && total_sectors <= 0xFFFFFFFFull; i++) {
+        DWORD lba = g_probe_lba[i], bad = 0;
+        if (lba + 8 > (DWORD)total_sectors) continue;
+        if (sg_read_ladder(hStore, lba, 8, b4, &bad, &err)) {
+            kbuild(key, (int)sizeof(key), "ce_prb", i, "_bad");
+            rep_i(key, (int)bad);
+            kbuild(key, (int)sizeof(key), "ce_prb", i, "_crc");
+            rep_hex(key, crc32_update(0, b4, 4096));
+            kbuild(key, (int)sizeof(key), "ce_prb", i, "_fsize");
+            rep_hex(key, ld32le(b4 + 8));
+            kbuild(key, (int)sizeof(key), "ce_prb", i, "_usize");
+            rep_hex(key, ld32le(b4 + 4));
+            kbuild(key, (int)sizeof(key), "ce_prb", i, "_hdr");
+            rep_ok(key, ld32le(b4 + 8) > 12 && ld32le(b4 + 8) <= 0x400000u
+                            && ld32le(b4 + 4) > 0
+                            && ld32le(b4 + 4) <= 64u * 1024u * 1024u);
+            kbuild(key, (int)sizeof(key), dev_san, i, "_prb.bin");
+            rep_ok("prb_blob_written", rep_add_file(g_report_dir, key, b4, 4096));
+        } else {
+            kbuild(key, (int)sizeof(key), "ce_prb", i, "_read");
+            rep_err(key, err);
+        }
+    }
+
+    /* ---- QS: tailscan - third-party frame-table hunt on OUR unit ----
+     * From the MBR's last partition end, walk the unpartitioned tail in
+     * frame-slot steps (0x400000 B = 8192 sectors) and flag slots whose
+     * first sector has a plausible {sum32,usize,fsize} header (full sum32
+     * needs the whole 4 MiB slot - plausibility only, runs of adjacent
+     * plausible slots are the real signal). DSK0: ~328 single-sector reads. */
+    if (g_probe_tailscan && b8[510] == 0x55 && b8[511] == 0xAA
+        && total_sectors <= 0xFFFFFFFFull) {
+        DWORD total32 = (DWORD)total_sectors, tail = 0, pos, tested = 0;
+        int runs = 0, prev = 0;
+        for (i = 0; i < 4; i++) {
+            int e = 446 + 16 * i;
+            DWORD st32 = ld32le(b8 + e + 8), cnt32 = ld32le(b8 + e + 12);
+            if (st32 && st32 + cnt32 > tail) tail = st32 + cnt32;
+        }
+        for (pos = tail; pos < total32 && tested < 512; pos += 8192) {
+            DWORD bad = 0;
+            int plaus = 0;
+            tested++;
+            if (sg_read_ladder(hStore, pos, 1, b4, &bad, &err) && !bad) {
+                unsigned fs = ld32le(b4 + 8), us = ld32le(b4 + 4);
+                plaus = (fs > 12 && fs <= 0x400000u && us > 0
+                         && us <= 64u * 1024u * 1024u);
+            }
+            if (plaus && !prev && runs < 16) {
+                kbuild(key, (int)sizeof(key), "ce_scan", runs, "_start");
+                rep_ll(key, (LONGLONG)pos);
+                kbuild(key, (int)sizeof(key), "ce_scan", runs, "_fsize");
+                rep_hex(key, ld32le(b4 + 8));
+                kbuild(key, (int)sizeof(key), "ce_scan", runs, "_usize");
+                rep_hex(key, ld32le(b4 + 4));
+            }
+            if (plaus && !prev) runs++;
+            prev = plaus;
+        }
+        kbuild(key, (int)sizeof(key), "ce_scan_tested_", -1, dev_san);
+        rep_i(key, (int)tested);
+        kbuild(key, (int)sizeof(key), "ce_scan_runs_", -1, dev_san);
+        rep_i(key, runs);
+        {
+            char m[96];
+            scpy(m, (int)sizeof(m), "rawpass: tailscan tested=");
+            u32s(tested, m + strlen(m));
+            sapp(m, (int)sizeof(m), " runs=");
+            u32s((unsigned)runs, m + strlen(m));
+            log_msg(m);
         }
     }
     VirtualFree(b8, 0, MEM_RELEASE);
@@ -1031,6 +1139,7 @@ void step_store_census(void)
         if (hStore != INVALID_HANDLE_VALUE && g_rd_name[0] && norm_eq(dev_san)) {
             raw_pass(dev_san, hStore, si.snNumSectors);
             rep_s("raw_pass_done", "ioctl_disk_read");
+            g_rd_done = 1;    /* QS: ladder fast-forward evidence (finish()) */
             g_rd_seen = 1;
         }
 
@@ -1132,8 +1241,11 @@ void store_ladder_summary(char *out, int n)
     }
     if (g_st.complete) sapp(out, n, " - LADDER COMPLETE");
     else if (g_auto_active && g_store_level >= 2) sapp(out, n, " - at metadata cap (raw needs cfg rd=)");
+    else if (g_auto_active && g_rd_done) sapp(out, n, " - rd= done: ladder fast-forwards to cap on export");
     else if (g_auto_active) { sapp(out, n, " - next open: L"); u32s((unsigned)(g_store_level + 1), nb); sapp(out, n, nb); }
     if (g_rd_name[0]) { sapp(out, n, " | rd="); sapp(out, n, g_rd_name); }
+    if (g_probe_tailscan) sapp(out, n, " | probe=tailscan");
+    else if (g_probe_n) { sapp(out, n, " | probe="); u32s((unsigned)g_probe_n, nb); sapp(out, n, nb); }
 }
 
 /* probe.c calls this after export: ok export at an auto level advances the
@@ -1143,7 +1255,12 @@ void store_state_finish(int ok)
 {
     if (!g_have_state) return;
     if (ok && g_auto_active) {
-        if (g_st.level < 2) g_st.level++;   /* QM cap 2: raw never automatic */
+        /* QS: a session whose RAW-PASS survived to export has proven more of
+         * the stack than any remaining ladder rung can teach (direct sector
+         * I/O on store handles beats metadata opens in risk) - the ladder is
+         * done; cfg rd= remains the human's escalation gate. */
+        if (g_rd_done) g_st.level = 2;
+        else if (g_st.level < 2) g_st.level++;   /* QM cap 2: raw never automatic */
         else g_st.complete = 1;
         g_st.strike_n = 0;
     }
