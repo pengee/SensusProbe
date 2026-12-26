@@ -426,7 +426,18 @@ static void load_cfg(void)
                     resume = val;
                     while (*resume && *resume != '\n' && *resume != '\r')
                         resume++;
-                    if (*resume) *resume = 0;
+                    /* QU LOADER FIX: the QP root-fix wrote the end-of-line
+                     * NUL OVER the delimiter itself, and continued with
+                     * 'eq = resume' - landing on that fresh NUL - so every
+                     * line AFTER the first was silently lost. Field case:
+                     * 4-line cfg (rd/probe/nor/grab) the night of 2026-12-26:
+                     * rd= (line 1) worked, the other three keys vanished and
+                     * 'nor: disabled (cfg nor absent)' misattributed it to
+                     * the operator. First multi-line cfg in the field since
+                     * the QP rewrite, first time this path executed.
+                     * Write the NUL, THEN step past it; the whitespace skip
+                     * above eats the remaining CRLF. */
+                    if (*resume) *resume++ = 0;
                     if (seqi(eq, "level") == 0) {
                         g_store_level = atoi(val);
                         g_level_pinned = 1;

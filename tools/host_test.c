@@ -503,6 +503,103 @@ static void test_logsieve(void)
     }
 }
 
+/* ---------------- cfg loader regression (QU) ----------------
+ * Faithful mirror of the sp_cfg_load line loop in store.c (which cannot be
+ * host-built: storemgr dependencies). KEEP IN SYNC with src/store.c.
+ * Field bug this locks out: QP's root-fix wrote the end-of-line NUL over the
+ * delimiter and continued 'eq = resume' -> landed on the NUL -> ONLY THE
+ * FIRST LINE of a multi-line cfg ever parsed (4-line rd/probe/nor/grab cfg,
+ * 2026-12-26 night capture 215134-QT: 'nor: disabled (cfg nor absent)'). */
+static void cfg_mirror(const char *src, char *out_rd, int *out_level,
+                       int *out_nor, int *out_tailscan, char *out_grab,
+                       int *out_reset)
+{
+    static char buf[512];
+    char *eq, *val, *resume;
+    lstrcpynA(buf, src, (int)sizeof(buf));
+    out_rd[0] = out_grab[0] = 0;
+    *out_level = *out_nor = *out_tailscan = *out_reset = 0;
+    for (eq = buf; *eq; ) {
+        while (*eq == ' ' || *eq == '\r' || *eq == '\n' || *eq == '\t') eq++;
+        if (!*eq) break;
+        if (*eq == '#') { while (*eq && *eq != '\n' && *eq != '\r') eq++; continue; }
+        val = eq;
+        while (*val && *val != '=' && *val != '\n' && *val != '\r') val++;
+        if (*val == '=') {
+            *val = 0;
+            val++;
+            resume = val;
+            while (*resume && *resume != '\n' && *resume != '\r')
+                resume++;
+            if (*resume) *resume++ = 0;          /* THE FIX: step past NUL */
+            if (_stricmp(eq, "level") == 0)
+                *out_level = atoi(val);
+            else if (_stricmp(eq, "nor") == 0)
+                *out_nor = atoi(val) != 0;
+            else if (_stricmp(eq, "rd") == 0) {
+                int vl = (int)strlen(val);
+                while (vl > 0 && (unsigned char)val[vl-1] <= ' ') val[--vl] = 0;
+                lstrcpynA(out_rd, val, 24);
+                {   int rl = (int)strlen(out_rd);
+                    while (rl > 0 && (unsigned char)out_rd[rl-1] <= ' ') out_rd[--rl] = 0;
+                    while (rl > 0 && out_rd[rl-1] == '_') out_rd[--rl] = 0; }
+            }
+            else if (_stricmp(eq, "grab") == 0) {
+                int vl;
+                while (*val == ' ' || *val == '\t') val++;
+                vl = (int)strlen(val);
+                while (vl > 0 && (unsigned char)val[vl-1] <= ' ') val[--vl] = 0;
+                lstrcpynA(out_grab, val, 256);
+            }
+            else if (_stricmp(eq, "probe") == 0) {
+                char *pv = val;
+                while (*pv == ' ' || *pv == '\t') pv++;
+                if (_stricmp(pv, "tailscan") == 0) *out_tailscan = 1;
+            }
+            else if (_stricmp(eq, "reset") == 0)
+                *out_reset = atoi(val) != 0;
+            eq = resume;
+        } else if (!*val) break;
+        else { eq = val + 1; continue; }
+    }
+}
+
+static void test_cfg_parser(void)
+{
+    char rd[24], grab[256];
+    int level, nor, tailscan, reset;
+
+    /* the exact field file that exposed the bug (4 lines, CRLF, trailing EOL) */
+    cfg_mirror("rd=DSK0_\r\nprobe=tailscan\r\nnor=1\r\n"
+               "grab=\\Windows\\DRF.dll,\\SD2\\APL\\flashlite4_arm.dll\r\n",
+               rd, &level, &nor, &tailscan, grab, &reset);
+    CHECK(strcmp(rd, "DSK0") == 0 && tailscan == 1 && nor == 1
+          && strcmp(grab, "\\Windows\\DRF.dll,\\SD2\\APL\\flashlite4_arm.dll") == 0,
+          "cfg: 4-line CRLF parses ALL keys (QU multi-line regression)");
+
+    /* single line still works (the only shape that ever passed in field pre-fix) */
+    cfg_mirror("rd=DSK0_\r\n", rd, &level, &nor, &tailscan, grab, &reset);
+    CHECK(strcmp(rd, "DSK0") == 0 && nor == 0 && tailscan == 0 && grab[0] == 0,
+          "cfg: single-line unchanged");
+
+    /* bare-LF and bare-CR (the Notepad-variants trap family) */
+    cfg_mirror("nor=1\nlevel=2\n", rd, &level, &nor, &tailscan, grab, &reset);
+    CHECK(nor == 1 && level == 2, "cfg: bare-LF multiline");
+    cfg_mirror("rd=X1\rgrab=a,b\r", rd, &level, &nor, &tailscan, grab, &reset);
+    CHECK(strcmp(rd, "X1") == 0 && strcmp(grab, "a,b") == 0, "cfg: bare-CR multiline");
+
+    /* comments, case-insensitive key, junk line before a real key
+     * (NOTE: spaces INSIDE a key defeat the match by design - ' NOR ' is
+     * not 'nor'; only value whitespace is trimmed) */
+    cfg_mirror("# note\r\nNOR=1\r\nhello world\r\nreset=1\r\n",
+               rd, &level, &nor, &tailscan, grab, &reset);
+    CHECK(nor == 1 && reset == 1, "cfg: comments/junk/case survive");
+
+    /* missing trailing EOL on last line */
+    cfg_mirror("level=1\nnor=1", rd, &level, &nor, &tailscan, grab, &reset);
+    CHECK(level == 1 && nor == 1, "cfg: last line without EOL");
+}
+
 int main(void)
 {
     printf("== SensusProbe host harness (spec 9) ==\n");
@@ -516,6 +613,7 @@ int main(void)
     test_shadow();
     test_autoladder();
     test_logsieve();
+    test_cfg_parser();
     printf(g_fail ? "\n%d FAILURES\n" : "\nALL PASS\n", g_fail);
     return g_fail ? 1 : 0;
 }
