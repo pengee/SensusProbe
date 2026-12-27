@@ -1,10 +1,11 @@
 # M2 hand-off — IHU 3.2 storage constants ("here are your constants")
 
-> **DRAFT 2026-12-26.** Sections marked `[A]`/`[B]` complete when the BKUPTBL and
-> key-format tracks land. Format mirrors `SensusCapture-RE/ANALYSIS.md`; every
-> constant cites its capture. Intended audience: sls13n (sensus-capture) and the
-> SDK-fork dumper author. Nothing here needs the car — all values derive from the
-> verified exports under `capture/` (final: `sensusprobe-20261227-003726-QX`).
+> **2026-12-27: content complete.** Format mirrors `SensusCapture-RE/ANALYSIS.md`;
+> every constant cites its capture. Intended audience: sls13n (sensus-capture)
+> and the SDK-fork dumper author. Nothing here needs the car — all values derive
+> from the verified exports under `capture/` (final:
+> `sensusprobe-20261227-003726-QX`). Remaining open items are community-facing
+> questions, listed in §9.
 
 ## TL;DR
 
@@ -113,7 +114,32 @@ predicted exactly. Summary:
 - 29 of 66 enumerated areas are zero-skeleton (no key table) — owner unknown
   (open question).
 
-`[B]` envelope/header schema (blob-internal size/version/magic) — pending.
+## 4b. BackupData keys — format, sensitivity, and the 26 you can't see on-car
+
+`docs/analysis_backup_keys_format_20261226.md` + `tools/backup_keys_extract.py`
+(independently derived — same descriptor/`SPA+_BKUPTBL`/blocklist model as §4,
+convergent verification: table checksums 66/66, geometry rule `R==(slots+1)*0x80`
+64/64, length rule `ceil(size/R)` 40/40). Numbers: QX 37/40 byte-exact vs
+recorded CRCs (3 STALE = lazy-flush drift between the raw read and the walk —
+dump AFTER the walk, or twice, to get 40/40; provable: mutated-control catches
+single-byte edits).
+
+- **No encryption at rest** — every `*_SECURE_*` key measures 0.03-1.21 bits/byte.
+  The vendor "SECURE" = access policy, not crypto.
+- **PII reality (offsets-only audit over all 66 keys)**: VIN-shaped 0,
+  IMEI-shaped 0, email 0 — but **58 phone-shaped runs (TEL_CALLLIST 30,
+  UI_HMI_UDATA 22): cleartext telephone numbers in UTF-16LE**. Any community
+  tool shipping key extraction inherits that responsibility; treat dumps as
+  personal data. (Earlier "VIN-like inside ADB_SYS/TEL_CALLLIST" lead is
+  retracted — non-maximal token-scan artifact; the two `redacted` inventory
+  heads were blobs containing the literal token `vin`.)
+- **The media holds 66 keys, the on-car walk exposes 40** (`BK_BLOB_MAX=40` cut
+  at area 29 `AVP_ResumeInfo`; `BK_MAX_AREAS=64` misses area 64/65). The 26
+  include `APS_PROFILE_1..12/_GUEST`, `UI_WLAN_SECURE`, `UI_CARPLAY`,
+  `CARPLAY_BACKUP`, `UI_ANDROIDAUTO`, `HMI_VR`, `SDM_WAY`, `RDM_RCR/LRN`,
+  `RTL_DAT` — extractor exports all (flagged UNVERIFIED; logical sizes are
+  extent upper bounds until the blob-internal header field for `GetKeySize`
+  is nailed — open question).
 
 ## 5. Fail-closed identity constants for a 3.2 capture tool
 
