@@ -537,6 +537,20 @@ void *cap32_drf1_open(const WCHAR *dev)
     return d;
 }
 
+/* the ONLY trustworthy DRF size oracle (geometry ioctls answer 0x28000002 on
+ * this device class - nor.c/QV finding); returns 0 when unreadable */
+unsigned long long cap32_drf1_size(void *v)
+{
+    Cap32Drf1 *d = (Cap32Drf1 *)v;
+    LONG hi = 0;
+    DWORD lo;
+    if (!d || d->h == INVALID_HANDLE_VALUE) return 0;
+    SetLastError(0);
+    lo = SetFilePointer(d->h, 0, &hi, FILE_END);
+    if (lo == INVALID_SET_FILE_POINTER && GetLastError() != 0) return 0;
+    return ((unsigned long long)(unsigned long)(DWORD)hi << 32) | (unsigned long long)lo;
+}
+
 int cap32_drf1_read(void *v, unsigned long long off, void *dst, unsigned long n)
 {
     Cap32Drf1 *d = (Cap32Drf1 *)v;
@@ -615,6 +629,13 @@ int cap32_run(Cap32Job *job)
     if (!job->targets || (job->targets & ~CAP32_T_ALL)) { jerr(job, "bad targets", 0); return 0; }
     if (!job->vol_ok && !(job->vol_id && job->vol_id[0])) { jerr(job, "no volume identity", 0); return 0; }
     if (job->emit_sidecar && !(job->targets & CAP32_T_EMMC)) { jerr(job, "sidecar without eMMC", 0); return 0; }
+    if (job->targets & CAP32_T_NOR &&
+        (job->nor_bytes == 0 || job->nor_bytes > CAP32_NOR_MAX)) {
+        /* never GUESS the NOR size: 3.0's 8 MiB constant would silently
+         * truncate a 3.2 DRF1 (12,582,912 B, keys above the 8 MiB line) */
+        jerr(job, "nor_bytes unset/implausible - refusing (device oracle required)", 0);
+        return 0;
+    }
     if (cb_cancelled(job)) { jerr(job, "cancelled before start", 0); return 0; }
 
     if (job->targets & CAP32_T_EMMC) {
@@ -624,7 +645,7 @@ int cap32_run(Cap32Job *job)
         nparts = cap32_plan_parts(&g, parts, CAP32_MAX_PARTS);
         if (nparts < 0) { jerr(job, "bad geometry", 0); return 0; }
     }
-    total_bytes  = (job->targets & CAP32_T_NOR) ? CAP32_NOR_BYTES : 0;
+    total_bytes  = (job->targets & CAP32_T_NOR) ? job->nor_bytes : 0;
     total_bytes += (unsigned long long)((nparts ? job->total_sectors : 0))
                  * (job->bytes_per_sector ? job->bytes_per_sector : 512);
 
@@ -658,12 +679,13 @@ int cap32_run(Cap32Job *job)
         if (cb_cancelled(job)) { jerr(job, "cancelled before NOR", 0); goto done; }
         if (!cb_vol(job)) { jerr(job, "volume gone before NOR", 0); goto done; }
         if (job->progress) job->progress(job->cb_ctx, ++step, steps);
-        /* exact 8 MiB: the reader must FAIL a short device (never silently
-         * zero-padded -> a dead chip could not masquerade as a valid image) */
+        /* exact DEVICE size (job->nor_bytes, FILE_END oracle): the reader must
+         * FAIL a short device (never silently zero-padded -> a dead chip could
+         * not masquerade as a valid image) */
         if (!cap32_pub_stream(job->session_dir, CAP32_NOR_NAME, job->read_range,
-                              CAP32_SRC_NOR, job->cb_ctx, CAP32_NOR_BYTES, &crc,
+                              CAP32_SRC_NOR, job->cb_ctx, job->nor_bytes, &crc,
                               NULL, NULL)
-            || !cap32_cat_add(&cat, CAP32_NOR_NAME, crc, CAP32_NOR_BYTES))
+            || !cap32_cat_add(&cat, CAP32_NOR_NAME, crc, (unsigned long)job->nor_bytes))
         { jerr(job, "publish nor-full.bin failed", 0); goto done; }
         job->published++;
     }

@@ -7,11 +7,26 @@ volatile LONG g_probe_state = 0;
 volatile LONG g_probe_step = 0;
 volatile LONG g_probe_total = 11;
 volatile LONG g_cancel = 0;
+volatile LONG g_cap_abort = 0;
 CRITICAL_SECTION g_ui_lock;
 
 static char g_status[768] = "starting...";
 static char g_result[512] = "";
 static char g_current_step[64] = "boot";
+
+/* ---------------- M3 picker model (hit math itself is pure, in sp.h) --------
+ * Row text is built once when the scan lands (worker thread); checked bits
+ * toggle on the GUI thread via ui_on_tap; START is consumed by the worker's
+ * wait loop. All sharing is through Interlocked* or g_ui_lock. */
+static char g_row_text[SPUI_ROWS][SPUI_TEXTW];
+static volatile LONG g_picker_mask;         /* SP_ROW_B(*) bits            */
+static volatile LONG g_picker_scroll;
+static volatile LONG g_view_top;            /* tile.top() from Paint()     */
+static volatile LONG g_view_h;
+static volatile LONG g_start_req;           /* START button latch          */
+static volatile LONG g_pick_cancel;         /* CANCEL button (no capture)  */
+static int g_avail_mask;                    /* rows the scan can actually serve */
+static unsigned long long g_row_bytes[SPUI_ROWS]; /* actual capture footprint */
 
 WCHAR g_app_dir[MAX_PATH] = L"";
 WCHAR g_data_dir[MAX_PATH] = L"";
@@ -41,6 +56,157 @@ void ui_snapshot(char *status, int cstat, char *result, int cres,
     *step = (int)g_probe_step;
     *total = (int)g_probe_total;
     LeaveCriticalSection(&g_ui_lock);
+}
+
+/* ---------------- M3 picker: viewport, snapshot, taps ----------------------- */
+
+void probe_set_viewport(int tile_top, int tile_h)
+{
+    InterlockedExchange(&g_view_top, tile_top);
+    InterlockedExchange(&g_view_h, tile_h);
+}
+
+int probe_picker_snapshot(char rows[SPUI_ROWS][SPUI_TEXTW], int *mask, int *scroll)
+{
+    int i, st;
+    EnterCriticalSection(&g_ui_lock);
+    for (i = 0; i < SPUI_ROWS; i++)
+        lstrcpynA(rows[i], g_row_text[i], SPUI_TEXTW);
+    *mask = (int)g_picker_mask;
+    *scroll = spui_scroll_clamp((int)g_picker_scroll, SPUI_ROWS);
+    st = (int)g_probe_state;
+    LeaveCriticalSection(&g_ui_lock);
+    return st;
+}
+
+/* GUI-thread tap entry (main.cpp applied the bottom-align remap already). */
+void ui_on_tap(int x, int y)
+{
+    int st = (int)g_probe_state, row = -1, hit;
+
+    hit = spui_hit(x, y, spui_scroll_clamp((int)g_picker_scroll, SPUI_ROWS),
+                   (int)g_view_top, &row);
+    if (st == SP_ST_TARGETS) {
+        switch (hit) {
+        case SPUI_H_ROW: {
+            int m = (int)g_picker_mask, nm = spui_toggle(m, row);
+            char msg[48], nb[12];
+            InterlockedExchange(&g_picker_mask, nm);
+            lstrcpynA(msg, "picker: row ", (int)sizeof(msg));
+            u32s((unsigned)(row + 1), nb); catA(msg, (int)sizeof(msg), nb);
+            catA(msg, (int)sizeof(msg), (nm & (1 << row)) ? " checked" : " unchecked");
+            log_msg(msg);
+            break;
+        }
+        case SPUI_H_UP:
+            InterlockedExchange(&g_picker_scroll, spui_scroll_clamp((int)g_picker_scroll - 1, SPUI_ROWS));
+            break;
+        case SPUI_H_DOWN:
+            InterlockedExchange(&g_picker_scroll, spui_scroll_clamp((int)g_picker_scroll + 1, SPUI_ROWS));
+            break;
+        case SPUI_H_START:
+            InterlockedExchange(&g_start_req, 1);
+            log_msg("picker: START requested");
+            break;
+        case SPUI_H_CANCEL:
+            InterlockedExchange(&g_pick_cancel, 1);
+            log_msg("picker: CANCEL requested (no capture)");
+            break;
+        default:
+            break;
+        }
+    } else if (st == SP_ST_CAPTURE && hit == SPUI_H_CANCEL) {
+        InterlockedExchange(&g_cap_abort, 1);
+        ui_status("capture: cancelling at next file boundary...");
+        log_msg("picker: capture ABORT requested (file boundary)");
+    }
+}
+
+/* "<v> MiB" / "<v> KiB" / "<v> B" without CRT printf */
+static void fmt_hsize(LONGLONG b, char *out, int n)
+{
+    Buf t;
+    buf_init(&t);
+    if (b >= 0x100000ll)      { buf_ll(&t, b / 0x100000ll); buf_s(&t, "MiB"); }
+    else if (b >= 0x400ll)    { buf_ll(&t, b / 0x400ll);    buf_s(&t, "KiB"); }
+    else                      { buf_ll(&t, b);              buf_s(&t, "B"); }
+    lstrcpynA(out, t.p ? t.p : "?", n);
+    buf_free(&t);
+}
+
+/* Build the 5-row list from LIVE scan results (m3 amendment v1) and set the
+ * default mask. Rows that cannot be served are visibly UNCHECKED with the
+ * reason in-line (fail-visible; never silently deliverable). */
+static void build_picker_rows(void)
+{
+    unsigned long secs = 0, bps = 0;
+    int have = sp_dsk0_geometry(&secs, &bps);
+    unsigned long long emmc_bytes = (have && bps) ? (unsigned long long)secs * (unsigned long long)bps : 0;
+    unsigned long long tail_bytes = 0;
+    LONGLONG keys = 0, fore = 0;
+    int i, mask;
+    char sz[24];
+
+    if (have) (void)spui_tail_range(secs, bps ? bps : 512, NULL, &tail_bytes);
+    for (i = 0; i < g_file_count; i++) {
+        const char *nm = g_files[i].name;
+        if (strncmp(nm, "nor_bak", 7) == 0) keys += (LONGLONG)g_files[i].bytes;
+        else if (strncmp(nm, "sys_", 4) == 0) fore += (LONGLONG)g_files[i].bytes;
+    }
+
+    mask = SP_ROW_B(SP_ROW_NOR) | SP_ROW_B(SP_ROW_EMMC) | SP_ROW_B(SP_ROW_TAIL)
+         | SP_ROW_B(SP_ROW_KEYS) | SP_ROW_B(SP_ROW_FORE);
+    if (!have || bps != 512) mask &= ~(SP_ROW_B(SP_ROW_EMMC) | SP_ROW_B(SP_ROW_TAIL));
+    if (keys == 0) mask &= ~SP_ROW_B(SP_ROW_KEYS);
+    if (fore == 0) mask &= ~SP_ROW_B(SP_ROW_FORE);
+    g_avail_mask = mask;
+    memset(g_row_bytes, 0, sizeof(g_row_bytes));
+    g_row_bytes[SP_ROW_NOR] = 12582912ull;        /* DRF1 FILE_END oracle (field x3); nor-full.bin is DEVICE-sized */
+    g_row_bytes[SP_ROW_EMMC] = emmc_bytes;
+    g_row_bytes[SP_ROW_TAIL] = tail_bytes;         /* only counted when standalone */
+
+    /* row 0: DRF1 region is 12 MiB on 3.2, but the CLOSED-SET nor-full.bin is
+     * exactly 8 MiB (cap32/Ihu30Format) - show what actually lands. */
+    lstrcpynA(g_row_text[SP_ROW_NOR], "NOR DRF1 full device 12MiB", SPUI_TEXTW);
+
+    if (have && bps == 512) {
+        /* part count for the label: cap32 default part_mib = 256 (cap32.h
+         * CAP32_PART_MIB_DEF); byte-ceil coverage, same math as the planner */
+        unsigned long long part_bytes = 256ull * 0x100000ull;
+        unsigned long long parts = (emmc_bytes + part_bytes - 1) / part_bytes;
+        fmt_hsize((LONGLONG)emmc_bytes, sz, (int)sizeof(sz));
+        lstrcpynA(g_row_text[SP_ROW_EMMC], "eMMC DSK0 ", SPUI_TEXTW);
+        catA(g_row_text[SP_ROW_EMMC], SPUI_TEXTW, sz);
+        catA(g_row_text[SP_ROW_EMMC], SPUI_TEXTW, "->emmc-000..");
+        { char nb[12]; u32s((unsigned)(parts - 1), nb); catA(g_row_text[SP_ROW_EMMC], SPUI_TEXTW, nb); }
+        fmt_hsize(tail_bytes, sz, (int)sizeof(sz));
+        lstrcpynA(g_row_text[SP_ROW_TAIL], "SWDL tail ", SPUI_TEXTW);
+        catA(g_row_text[SP_ROW_TAIL], SPUI_TEXTW, sz);
+        catA(g_row_text[SP_ROW_TAIL], SPUI_TEXTW, " (subset eMMC)");
+    } else {
+        lstrcpynA(g_row_text[SP_ROW_EMMC], "eMMC DSK0 ? (no scan geometry)", SPUI_TEXTW);
+        lstrcpynA(g_row_text[SP_ROW_TAIL], "SWDL tail ? (no scan geometry)", SPUI_TEXTW);
+    }
+
+    if (keys) {
+        fmt_hsize(keys, sz, (int)sizeof(sz));
+        lstrcpynA(g_row_text[SP_ROW_KEYS], "Backup keys ", SPUI_TEXTW);
+        catA(g_row_text[SP_ROW_KEYS], SPUI_TEXTW, sz);
+        catA(g_row_text[SP_ROW_KEYS], SPUI_TEXTW, "->sensusprobe dir");
+    } else {
+        lstrcpynA(g_row_text[SP_ROW_KEYS], "Backup keys none (cfg nor=1)", SPUI_TEXTW);
+    }
+    if (fore) {
+        fmt_hsize(fore, sz, (int)sizeof(sz));
+        lstrcpynA(g_row_text[SP_ROW_FORE], "Forensics ", SPUI_TEXTW);
+        catA(g_row_text[SP_ROW_FORE], SPUI_TEXTW, sz);
+        catA(g_row_text[SP_ROW_FORE], SPUI_TEXTW, "->sensusprobe dir");
+    } else {
+        lstrcpynA(g_row_text[SP_ROW_FORE], "Forensics nothing harvested", SPUI_TEXTW);
+    }
+
+    InterlockedExchange(&g_picker_mask, mask);
+    InterlockedExchange(&g_picker_scroll, 0);
 }
 
 /* fail-closed: crash -> log the step, no dangling DID owed (UI timer keeps
@@ -219,25 +385,117 @@ DWORD WINAPI probe_thread(LPVOID arg)
         rep_i("exception_steps", exception_steps);
     }
 
-    if (!InterlockedCompareExchange(&g_cancel, 0, 0)) {
+    {
         int fin_ok = 0, exp_done = 0, exp_ret = 0;
-        ui_status("writing report...");
-        log_msg("probe: report write");
-        __try {
-            fin_ok = rep_finish_files(g_report_dir);
+        int cap_mode = sp_cfg_cap();
+        if (InterlockedCompareExchange(&g_cancel, 0, 0)) {
+            /* trailing store_state_finish(0) covers the marker; no double-call */
+            log_msg("probe: cancelled");
+            ui_result("Cancelled (tile closed early) - partial data only in \\Temp log");
+        } else if (cap_mode == SPUI_CAP_OFF) {
+            /* cfg cap=off: today's flow verbatim - report + export, no picker */
+            ui_status("writing report...");
+            log_msg("probe: report write");
+            __try {
+                fin_ok = rep_finish_files(g_report_dir);
+            }
+            __except (log_msg("FINALIZE EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
+            if (!fin_ok)
+                log_msg("probe: WARNING report write failed");
+            ui_status("exporting to USB...");
+            log_msg("probe: export");
+            __try {
+                exp_ret = export_to_usb();
+                exp_done = 1;
+            }
+            __except (log_msg("EXPORT EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
+            if (!exp_done)
+                ui_result("Export crashed - see \\Temp\\SensusProbe.log");
+        } else {
+            int mask = 0;
+            build_picker_rows();
+            if (cap_mode == SPUI_CAP_PICK) {
+                /* M3 picker: capture NEVER auto-starts (design rule). Worker
+                 * parks here; main.cpp autorefreshes while this thread lives,
+                 * taps land via ui_on_tap, START/CANCEL latch for us. */
+                ui_status("picker: tap rows to toggle,\nthen START (or CANCEL = no capture)");
+                log_msg("probe: targets picker shown");
+                InterlockedExchange(&g_probe_state, SP_ST_TARGETS);
+                while (!InterlockedCompareExchange(&g_start_req, 0, 0)
+                       && !InterlockedCompareExchange(&g_pick_cancel, 0, 0)
+                       && !InterlockedCompareExchange(&g_cancel, 0, 0))
+                    Sleep(100);
+            }
+            if (InterlockedCompareExchange(&g_cancel, 0, 0)) {
+                log_msg("probe: cancelled at picker");
+                store_state_finish(0);
+                ui_result("Cancelled (tile closed early) - partial data only in \\Temp log");
+                log_msg("probe: thread end");
+                InterlockedExchange(&g_probe_state, 3);
+                return 0;
+            }
+            mask = (cap_mode == SPUI_CAP_AUTO) ? g_avail_mask : (int)g_picker_mask;
+            if (InterlockedCompareExchange(&g_pick_cancel, 0, 0))
+                mask &= ~SP_ROW_RAWMASK;             /* CANCEL = export lane only */
+            /* Amendment: at START the eMMC-subsumed tail row unchecks VISIBLY
+             * (write the corrected mask back before any IO happens). */
+            InterlockedExchange(&g_picker_mask, spui_subsume(mask));
+            mask = (int)g_picker_mask;
+            /* Free-space gate (spec D: total + 2 MiB) runs on START: raw rows
+             * that cannot fit are auto-UNCHECKED visibly ('!space' tag + log)
+             * - never silently truncated. cap32_run re-checks before it
+             * creates the session (belt AND braces). */
+            if (mask & SP_ROW_RAWMASK) {
+                ULARGE_INTEGER freeb;
+                freeb.QuadPart = 0;
+                if (g_usb_root[0][0] && GetDiskFreeSpaceExW(g_usb_root[0], &freeb, NULL, NULL)) {
+                    int dropped = 0, r;
+                    int kept = spui_space_trim(g_row_bytes, mask, freeb.QuadPart, &dropped);
+                    if (dropped) {
+                        char msg[96], nb[12];
+                        EnterCriticalSection(&g_ui_lock);
+                        for (r = 0; r < SPUI_ROWS; r++)
+                            if (dropped & SP_ROW_B(r))
+                                catA(g_row_text[r], SPUI_TEXTW, " !space");
+                        LeaveCriticalSection(&g_ui_lock);
+                        lstrcpynA(msg, "START: !space - rows 0x", (int)sizeof(msg));
+                        { static const char hx[] = "0123456789abcdef"; int i;
+                          for (i = 3; i >= 0; i--) { char d[2];
+                              d[0] = hx[(dropped >> (i * 4)) & 0xF]; d[1] = 0;
+                              catA(msg, (int)sizeof(msg), d); } }
+                        catA(msg, (int)sizeof(msg), " unchecked, free=");
+                        u32s((unsigned)(freeb.QuadPart / 0x100000ull), nb);
+                        catA(msg, (int)sizeof(msg), nb);
+                        catA(msg, (int)sizeof(msg), "MiB");
+                        log_msg(msg);
+                        InterlockedExchange(&g_picker_mask, kept);
+                        mask = kept;
+                    }
+                }
+            }
+            if (mask) {
+                ui_status("writing report...");
+                log_msg("probe: report write (START)");
+                __try {
+                    fin_ok = rep_finish_files(g_report_dir);
+                }
+                __except (log_msg("FINALIZE EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
+                if (!fin_ok)
+                    log_msg("probe: WARNING report write failed");
+                InterlockedExchange(&g_probe_state, SP_ST_CAPTURE);
+                log_msg("probe: capture lane start");
+                __try {
+                    exp_ret = sp_capture_run(mask);
+                    exp_done = 1;
+                }
+                __except (log_msg("CAPTURE LANE EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
+                if (!exp_done)
+                    ui_result("Capture crashed - see \\Temp\\SensusProbe.log");
+            } else {
+                log_msg("probe: nothing selected at picker");
+                ui_result("Nothing selected - inventory stays in the data dir");
+            }
         }
-        __except (log_msg("FINALIZE EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
-        if (!fin_ok)
-            log_msg("probe: WARNING report write failed");
-        ui_status("exporting to USB...");
-        log_msg("probe: export");
-        __try {
-            exp_ret = export_to_usb();
-            exp_done = 1;
-        }
-        __except (log_msg("EXPORT EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
-        if (!exp_done)
-            ui_result("Export crashed - see \\Temp\\SensusProbe.log");
         store_state_finish(exp_ret);   /* QL auto-ladder: advance only on a
                                         * real DONE export */
         if (exp_ret) {
@@ -253,14 +511,11 @@ DWORD WINAPI probe_thread(LPVOID arg)
                 ui_result(ur);
             }
         }
-    } else {
-        log_msg("probe: cancelled");
-        store_state_finish(0);         /* hand-closed tile: no blame next boot */
-        ui_result("Cancelled (tile closed early) - partial data only in \\Temp log");
     }
 
     log_msg("probe: thread end");
     InterlockedExchange(&g_probe_state,
-                        InterlockedCompareExchange(&g_cancel, 0, 0) ? 3 : 2);
+                        (InterlockedCompareExchange(&g_cancel, 0, 0)
+                         || InterlockedCompareExchange(&g_cap_abort, 0, 0)) ? 3 : 2);
     return 0;
 }

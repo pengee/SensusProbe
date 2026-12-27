@@ -131,6 +131,9 @@ DRF1: magic               == "BKUP03" @0x00    # "SPA+_BKUPTBL" @0x1A
 DRF2: state               == expect 0x37 sharing-violation (permanent holder)
 tail8 CRC32               == 0xC71C0011        # last 4 KiB of DSK0, stable 8 sessions
 MMC CID                   == (G80MES class)    # exact hex: see ce_mmc_cid_hex in QX inventory `[CID]`
+nor-full.bin (3.2 set)    == 12582912          # DEVICE-sized (FILE_END oracle). 3.0's
+                                               # Ihu30Format 8 MiB constant TRUNCATES 3.2
+                                               # (keys above 8 MiB: UI_ANDROIDAUTO@0xA80800)
 ```
 
 ## 6. Driver-image reads via the loader (open class, useful to N4/E4)

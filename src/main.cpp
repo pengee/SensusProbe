@@ -41,6 +41,66 @@ static void ncpyw(WCHAR *dst, const WCHAR *src, int cch)
 #define SPROBE_SW_VERSION "dev"
 #endif
 
+static void u32_to(unsigned v, char *out) { u32s(v, out); }
+
+/* every touch/button event is logged raw+corrected (field validation of the
+ * input model, zero extra cost - m3_ui_design field hooks 1+2) */
+static void log_input(const char *kind, int rx, int ry, int cx, int cy)
+{
+    char m[128], nb[16];
+    lstrcpynA(m, "INPUT ", (int)sizeof(m));
+    catA(m, (int)sizeof(m), kind);
+    catA(m, (int)sizeof(m), " raw=(");
+    u32_to(rx < 0 ? 0u : (unsigned)rx, nb); catA(m, (int)sizeof(m), nb);
+    catA(m, (int)sizeof(m), ",");
+    u32_to(ry < 0 ? 0u : (unsigned)ry, nb); catA(m, (int)sizeof(m), nb);
+    catA(m, (int)sizeof(m), ") corr=(");
+    u32_to(cx < 0 ? 0u : (unsigned)cx, nb); catA(m, (int)sizeof(m), nb);
+    catA(m, (int)sizeof(m), ",");
+    u32_to(cy < 0 ? 0u : (unsigned)cy, nb); catA(m, (int)sizeof(m), nb);
+    catA(m, (int)sizeof(m), ")");
+    log_msg(m);
+}
+
+/* ------------------------------------------------------------------ */
+/* touch input (M3). Plain virtual event() override - NO Q_OBJECT/moc  */
+/* (no-moc rule). Evidence base: sensus-capture CaptureView::event on   */
+/* this exact platform: tile-hosted Qt apps get TouchBegin with PHYSICAL */
+/* screen coords; the EGL viewport is bottom-aligned in the            */
+/* SCREEN_HEIGHT surface, correction y' = screenY - (SCREEN_HEIGHT -    */
+/* height()). TouchUpdate/End ignored: tap-on-press semantics.          */
+/* ------------------------------------------------------------------ */
+class TouchWindow : public QWindow {
+public:
+    virtual bool event(QEvent *ev) {
+        switch (ev->type()) {
+        case QEvent::TouchBegin: {
+            QTouchEvent *tev = static_cast<QTouchEvent *>(ev);
+            const QList<QTouchEvent::TouchPoint> &pts = tev->touchPoints();  /* ref, no copy */
+            if (!pts.isEmpty()) {
+                QPoint raw = pts.at(0).screenPos().toPoint();
+                QPoint corr = raw;
+                corr.ry() -= SCREEN_HEIGHT - height();   /* bottom-align remap */
+                log_input("touchbegin", raw.x(), raw.y(), corr.x(), corr.y());
+                ui_on_tap(corr.x(), corr.y());
+            }
+            break;
+        }
+        case QEvent::MouseButtonPress: {   /* belt-and-braces fallback */
+            QMouseEvent *me = static_cast<QMouseEvent *>(ev);
+            QPoint raw = me->globalPos();
+            QPoint corr = me->pos();       /* window-local already surface coords */
+            log_input("btnpress", raw.x(), raw.y(), corr.x(), corr.y());
+            ui_on_tap(corr.x(), corr.y());
+            break;
+        }
+        default:
+            break;
+        }
+        return QWindow::event(ev);
+    }
+};
+
 /* ------------------------------------------------------------------ */
 /* tile handshake (verbatim structure from Sample.cpp)                  */
 /* ------------------------------------------------------------------ */
@@ -170,11 +230,13 @@ static void PaintStatus(QPainter &painter, const QRect &tile)
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(bar);
         if (total > 0) {
-            int w = (bar.width() - 4) * step / (total > 10 ? 10 : total);
+            /* fraction clamp (27-part capture steps must never overrun) */
+            long long w = (long long)(bar.width() - 4) * (step > total ? total : step) / total;
             painter.setBrush(state == 2 ? QColor(90, 200, 120)
                               : state == 3 ? QColor(230, 160, 80)
+                              : state == SP_ST_CAPTURE ? QColor(150, 120, 250)
                               : QColor(96, 165, 250));
-            painter.drawRect(bar.x() + 2, bar.y() + 2, w, bar.height() - 4);
+            painter.drawRect(bar.x() + 2, bar.y() + 2, (int)w, bar.height() - 4);
         }
     }
     y += 44;
@@ -202,6 +264,99 @@ static void PaintStatus(QPainter &painter, const QRect &tile)
             drawn++;
         }
     }
+}
+
+/* M3 picker view: 5 rows [x]/[ ] name+size+note + scroll/START/CANCEL.
+ * Geometry MUST match sp.h (spui_hit) - one source of truth. */
+static void PaintPicker(QPainter &painter, const QRect &tile)
+{
+    char rows[SPUI_ROWS][SPUI_TEXTW];
+    char status[768], res[512];
+    int mask = 0, scroll = 0, state, st2, step, total, i;
+
+    ui_snapshot(status, (int)sizeof(status), res, (int)sizeof(res), &st2, &step, &total);
+    state = probe_picker_snapshot(rows, &mask, &scroll);
+    (void)state;
+
+    /* instruction/status line */
+    {
+        char line[64];
+        char *nl;
+        lstrcpynA(line, status[0] ? status : "tap rows to toggle", (int)sizeof(line));
+        nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        painter.setPen(QColor(225, 232, 240));
+        painter.drawText(QPoint(24, tile.top() + HEADER_HEIGHT + 18 + 38),
+                         QString::fromUtf8(line));
+    }
+
+    /* rows (scroll window) */
+    for (i = 0; i < SPUI_VISIBLE; i++) {
+        int r = scroll + i;
+        int ry;
+        char line[SPUI_TEXTW + 8];
+        if (r >= SPUI_ROWS) break;
+        ry = tile.top() + SPUI_LIST_TOP + i * SPUI_ROW_H;
+        painter.setPen(Qt::NoPen);
+        painter.setBrush((mask & SP_ROW_B(r)) ? QColor(24, 60, 34) : QColor(28, 32, 40));
+        painter.drawRect(QRect(20, ry, tile.width() - 40, SPUI_ROW_H - 6));
+        lstrcpynA(line, (mask & SP_ROW_B(r)) ? "[x] " : "[ ] ", (int)sizeof(line));
+        catA(line, (int)sizeof(line), rows[r]);
+        painter.setPen((mask & SP_ROW_B(r)) ? QColor(140, 230, 160) : QColor(150, 160, 175));
+        painter.drawText(QPoint(32, ry + 38), QString::fromUtf8(line));
+    }
+
+    /* button row: scroll arrows + START + CANCEL (rects = spui_hit) */
+    {
+        int by = tile.top() + SPUI_BTN_Y;
+        QRect up(SPUI_B_UP_X0, by, SPUI_B_UP_X1 - SPUI_B_UP_X0, SPUI_BTN_H);
+        QRect dn(SPUI_B_DN_X0, by, SPUI_B_DN_X1 - SPUI_B_DN_X0, SPUI_BTN_H);
+        QRect st(SPUI_B_ST_X0, by, SPUI_B_ST_X1 - SPUI_B_ST_X0, SPUI_BTN_H);
+        QRect ca(SPUI_B_CA_X0, by, SPUI_B_CA_X1 - SPUI_B_CA_X0, SPUI_BTN_H);
+
+        painter.setPen(QColor(120, 135, 155));
+        painter.setBrush(QColor(30, 34, 42));
+        painter.drawRect(up);
+        painter.drawRect(dn);
+        painter.drawText(up, Qt::AlignCenter, QString::fromUtf8("^"));
+        painter.drawText(dn, Qt::AlignCenter, QString::fromUtf8("v"));
+
+        painter.setPen(QColor(160, 240, 180));
+        painter.setBrush(QColor(40, 110, 60));           /* ok-color like progress bar */
+        painter.drawRect(st);
+        painter.drawText(st, Qt::AlignCenter, QString::fromUtf8("START"));
+
+        painter.setPen(QColor(235, 180, 150));
+        painter.setBrush(QColor(70, 40, 34));
+        painter.drawRect(ca);
+        painter.drawText(ca, Qt::AlignCenter, QString::fromUtf8("CANCEL"));
+
+        if (SPUI_ROWS > SPUI_VISIBLE) {
+            char nb[12];
+            char m[24];
+            /* scroll position marker, top-right of the list area */
+            lstrcpynA(m, "", (int)sizeof(m));
+            u32s((unsigned)(scroll + 1), nb); catA(m, (int)sizeof(m), nb);
+            catA(m, (int)sizeof(m), "-");
+            u32s((unsigned)(scroll + SPUI_VISIBLE > SPUI_ROWS ? SPUI_ROWS : scroll + SPUI_VISIBLE), nb);
+            catA(m, (int)sizeof(m), nb);
+            catA(m, (int)sizeof(m), "/5");
+            painter.setPen(QColor(120, 135, 155));
+            painter.drawText(QRect(tile.width() - 140, tile.top() + SPUI_LIST_TOP - 34,
+                                   116, 30), Qt::AlignRight, QString::fromUtf8(m));
+        }
+    }
+}
+
+/* capture-in-progress: CANCEL button (file-boundary abort) on shared geometry */
+static void PaintCaptureAbort(QPainter &painter, const QRect &tile)
+{
+    int by = tile.top() + SPUI_BTN_Y;
+    QRect ca(SPUI_B_CA_X0, by, SPUI_B_CA_X1 - SPUI_B_CA_X0, SPUI_BTN_H);
+    painter.setPen(QColor(235, 180, 150));
+    painter.setBrush(QColor(70, 40, 34));
+    painter.drawRect(ca);
+    painter.drawText(ca, Qt::AlignCenter, QString::fromUtf8("CANCEL"));
 }
 
 static bool Paint() {
@@ -244,7 +399,21 @@ static bool Paint() {
 
             painter.setFont(body);
             painter.setPen(QColor(225, 232, 240));
-            PaintStatus(painter, tile);
+            probe_set_viewport(tile.top(), tile.height());   /* tap hit math */
+            {
+                int st = 0, a = 0, b = 0, c = 0;
+                char s0[8], r0[8];
+                ui_snapshot(s0, (int)sizeof(s0), r0, (int)sizeof(r0), &st, &a, &b);
+                (void)c;
+                if (st == SP_ST_TARGETS)
+                    PaintPicker(painter, tile);
+                else if (st == SP_ST_CAPTURE) {
+                    PaintStatus(painter, tile);
+                    PaintCaptureAbort(painter, tile);
+                } else {
+                    PaintStatus(painter, tile);
+                }
+            }
         }
     }
 
@@ -429,7 +598,7 @@ static int RunWindow() {
         format.setRenderableType(QSurfaceFormat::OpenGLES);
         format.setVersion(2, 0);
 
-        QWindow window;
+        TouchWindow window;    /* plain virtual event() override - no moc */
         window.setSurfaceType(QSurface::OpenGLSurface);
         window.setFormat(format);
         g_window = &window;

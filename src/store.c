@@ -139,6 +139,17 @@ static int g_autoguard = 1;   /* cfg autoguard=0 -> off; see header */
 static char g_rd_name[SP_NAME];   /* cfg rd=NAME: normalized store for RAW-PASS */
 static int  g_grab_ids = 0;       /* cfg grab_ids=1: allow PII-gated file copies */
 static char g_grab_spec[256];     /* cfg grab=PATH[,PATH...]: explicit harvest targets */
+/* M3 (capture lane): cfg cap= drives the picker machine in probe.c.
+ * Default = picker shown; capture NEVER auto-starts (m3_ui_design amendment). */
+static int g_cap_mode = 2;        /* 0 off 1 auto 2 picker (SPUI_CAP_*) */
+static char g_cfg_cap_desc[24];   /* what cap= resolved to (fail-visible echo) */
+/* DSK0 geometry from the LIVE census metadata (level-0 walk always sees it;
+ * the capture lane needs it for cap32 geometry + the tail range). */
+static int       g_dsk0_seen;
+static LONGLONG  g_dsk0_sectors;
+static DWORD     g_dsk0_bps;
+/* capture SG lane: zero-filled sectors since sp_sg_open (reported fail-visible) */
+static unsigned long g_sg_bad;
 
 /* level-0 metadata decides it: returns report-string reason to not escalate, or 0 */
 static const char *auto_guard_reason(unsigned __int64 sectors, DWORD bps,
@@ -450,6 +461,35 @@ static void load_cfg(void)
                         g_autoguard = atoi(val) != 0;
                     else if (seqi(eq, "nor") == 0)
                         g_nor = atoi(val) != 0;   /* QT: consent gate for step_nor */
+                    else if (seqi(eq, "cap") == 0) {
+                        /* M3: capture lane gate. cap=auto = all rows, skip the
+                         * picker wait; cap=off = probe-only (today's flow);
+                         * anything else (incl. cap=pick) = picker. Trim like
+                         * rd=/probe= - a trailing space must not swallow the
+                         * intent (QU M1 class). Unknown values are echoed. */
+                        char *cv = val;
+                        int vl;
+                        while (*cv == ' ' || *cv == '\t') cv++;
+                        vl = (int)strlen(cv);
+                        while (vl > 0 && (cv[vl-1] == ' ' || cv[vl-1] == '\t'))
+                            cv[--vl] = 0;
+                        if (seqi(cv, "auto") == 0) {
+                            g_cap_mode = 1;
+                            scpy(g_cfg_cap_desc, (int)sizeof(g_cfg_cap_desc), "auto");
+                        } else if (seqi(cv, "off") == 0) {
+                            g_cap_mode = 0;
+                            scpy(g_cfg_cap_desc, (int)sizeof(g_cfg_cap_desc), "off");
+                        } else {
+                            g_cap_mode = 2;
+                            if (seqi(cv, "pick") == 0)
+                                scpy(g_cfg_cap_desc, (int)sizeof(g_cfg_cap_desc), "pick");
+                            else {
+                                scpy(g_cfg_cap_desc, (int)sizeof(g_cfg_cap_desc), "UNKNOWN:");
+                                sapp(g_cfg_cap_desc, (int)sizeof(g_cfg_cap_desc), cv);
+                                log_msg("cfg: cap= unknown value - picker default");
+                            }
+                        }
+                    }
                     else if (seqi(eq, "grab_ids") == 0)
                         g_grab_ids = atoi(val) != 0;
                     else if (seqi(eq, "rd") == 0) {
@@ -556,6 +596,10 @@ static void load_cfg(void)
             u32s((unsigned)g_skip_n, b + strlen(b)); log_msg(b);
         }
         if (!g_autoguard) log_msg("cfg: autoguard=0 (manual mode)");
+        if (g_cfg_cap_desc[0]) {
+            char b[48]; scpy(b, (int)sizeof(b), "cfg: cap=");
+            sapp(b, (int)sizeof(b), g_cfg_cap_desc); log_msg(b);
+        }
         if (g_rd_name[0]) {
             char b[48]; scpy(b, (int)sizeof(b), "cfg: rd=RAW-PASS ");
             sapp(b, (int)sizeof(b), g_rd_name); log_msg(b);
@@ -579,6 +623,19 @@ void sp_cfg_load(void)
 int sp_cfg_grab_ids(void) { return g_grab_ids; }
 const char *sp_cfg_grab_spec(void) { return g_grab_spec; }
 int sp_cfg_nor(void) { return g_nor; }
+int sp_cfg_cap(void) { return g_cap_mode; }
+
+/* M3 capture lane: DSK0 geometry as seen by the LIVE census (level-0
+ * metadata always runs). Returns 0 = never seen / 32-bit sector overflow
+ * (SG_REQ semantics) - the capture lane then refuses, fail-visible. */
+int sp_dsk0_geometry(unsigned long *sectors32, unsigned long *bps)
+{
+    if (!g_dsk0_seen || g_dsk0_sectors <= 0 || g_dsk0_sectors > 0xFFFFFFFFll)
+        return 0;
+    if (sectors32) *sectors32 = (unsigned long)g_dsk0_sectors;
+    if (bps) *bps = g_dsk0_bps ? g_dsk0_bps : 512;
+    return 1;
+}
 
 /* ---------------- auto-ladder state file (QL) ----------------
  * Our own file on the stick (cfg is human-owned and NEVER written here).
@@ -672,6 +729,31 @@ void sp_state_nor_end(void)
     state_save();
 }
 
+/* ---- M3: capture-lane pending isolation (capture.c calls these) ----
+ * Same doctrine as the NorStep exemption above: a picker START (or cfg
+ * cap=auto) is CONSENTED capture - a kernel-level death inside it counts as
+ * a death but must not learned-skip innocent census stores. spstate.c is
+ * frozen (its exemption table knows only "NorStep"), so the store-less
+ * marker is set here WITH the escalation ring cleared: apply_death then
+ * sees no pending store and an empty ring => deaths++ / blamed=(none).
+ * The ring is provably stale at capture time (census finished minutes
+ * earlier behind the picker) - clearing only hardens that for cap=auto. */
+void sp_state_cap_begin(void)
+{
+    if (!g_have_state) { log_msg("capture: no state volume - pending marker skipped");
+                         return; }
+    sp_note_pending(&g_st, "Cap32", "", "", GetTickCount());
+    g_st.esc_n = 0;
+    state_save();
+}
+
+void sp_state_cap_end(void)
+{
+    if (!g_have_state || strcmp(g_st.pending_op, "Cap32") != 0) return;
+    sp_note_census_done(&g_st, GetTickCount());
+    state_save();
+}
+
 /* ---------------- reporting ---------------- */
 
 static void report_part(int idx, const PPARTINFO pi, DWORD bps)
@@ -749,6 +831,124 @@ static int sg_read_ladder(HANDLE hStore, DWORD start_sec, DWORD nsec,
     }
     return *bad_out < nsec;
 }
+
+/* ---------------- M3 capture SG lane (capture.c) ----------------------------
+ * Same SG_REQ pump raw_pass proved, opened on demand for ONE capture run and
+ * held across files. The QM ban still rules: NO ReadFile/SetFilePointer on
+ * this handle - IOCTL_DISK_READ only (see file header). Ladder mirrors the
+ * field-proven full-dump reader (docs/analysis_thirdparty_emmc_dump): whole
+ * request -> 4-sector chunks (the measured DSK0 ceiling) -> single sectors
+ * with retries -> zero-fill + count. cap32 treats a range as immutable once
+ * CRCed, so zero-fill is counted and reported, and a fully unreadable range
+ * returns 0 (run aborts) - a dead device can never masquerade as data. */
+HANDLE sp_sg_open(const char *norm)
+{
+    static const char *const fns[] = { "FindFirstStore", "FindNextStore",
+                                       "FindCloseStore", "OpenStore" };
+    HMODULE hApi;
+    FN_FINDFIRSTSTORE pFirst;
+    FN_FINDNEXTSTORE  pNext;
+    FN_FINDCLOSESTORE pClose;
+    FN_OPENSTORE      pOpen;
+    const char *src;
+    STOREINFO si;
+    HANDLE hSearch, hStore = INVALID_HANDLE_VALUE;
+    char want[SP_NAME];
+
+    g_sg_bad = 0;
+    sp_norm_name(norm ? norm : "DSK0", want, (int)sizeof(want));
+    if (g_have_state && sp_learned_hit(&g_st, want)) {
+        /* a store the crash-ladder learned-skipped stays closed even for a
+         * consented capture - fail visible, the picker reports the refusal */
+        log_msg("capture: store learned-skipped by ladder - SG lane refused");
+        return INVALID_HANDLE_VALUE;
+    }
+    hApi = LoadLibraryExW(L"storeapi.dll", NULL, 0);
+    pFirst = (FN_FINDFIRSTSTORE)sres(hApi, fns[0], &src);
+    pNext  = (FN_FINDNEXTSTORE)sres(hApi, fns[1], &src);
+    pClose = (FN_FINDCLOSESTORE)sres(hApi, fns[2], &src);
+    pOpen  = (FN_OPENSTORE)sres(hApi, fns[3], &src);
+    if (!pFirst || !pNext || !pClose || !pOpen) return INVALID_HANDLE_VALUE;
+
+    memset(&si, 0, sizeof(si));
+    si.cbSize = sizeof(si);
+    hSearch = pFirst(&si);
+    if (hSearch == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+    do {
+        char dev[96], dev_san[96], nz[SP_NAME];
+        w2u8(si.szDeviceName, dev, (int)sizeof(dev));
+        if (!dev[0]) break;
+        san(dev);
+        lstrcpynA(dev_san, dev, (int)sizeof(dev_san));
+        sp_norm_name(dev_san, nz, (int)sizeof(nz));
+        if (strcmp(nz, want) == 0) {
+            SetLastError(0);
+            hStore = pOpen(si.szDeviceName);
+            break;
+        }
+    } while (pNext(hSearch, &si));
+    pClose(hSearch);
+    return hStore;
+}
+
+void sp_sg_close(HANDLE h)
+{
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+}
+
+int sp_sg_read_range(void *ctx, int src, unsigned long long abs_byte,
+                     void *dst, unsigned long n)
+{
+    HANDLE h = (HANDLE)ctx;
+    unsigned char *buf = (unsigned char *)dst;
+    unsigned long long sec, left;
+    unsigned long bad_here = 0;
+    DWORD err = 0;
+
+    (void)src;                       /* CAP32_SRC_EMMC lane; dispatch in capture.c */
+    if (!h || h == INVALID_HANDLE_VALUE || !dst) return 0;
+    if ((n % 512u) != 0 || (abs_byte % 512u) != 0) return 0;
+    sec  = abs_byte / 512u;
+    left = n / 512u;
+    if (sec + left > 0xFFFFFFFFull) return 0;         /* SG_REQ: 32-bit sector space */
+    if (!left) return 1;
+
+    {   int t, ok = 0;
+        /* whole-request attempt ONLY for blob-class sizes (<=16 sectors - the
+         * proven raw_pass shape). A 256 KiB METHOD_BUFFERED SG request has
+         * never been field-proven on DSK0; the measured driver ceiling is
+         * 4 sectors, so chunked calls go straight to that stage. */
+        if (left <= 16)
+            for (t = 0; t < 2 && !ok; t++)
+                ok = sg_read(h, (DWORD)sec, (DWORD)left, buf, &err);
+        if (ok) return 1;
+    }
+    while (left) {
+        DWORD take = left > 4 ? 4 : (DWORD)left;
+        int t, ok = 0;
+        for (t = 0; t < 2 && !ok; t++)
+            ok = sg_read(h, (DWORD)sec, take, buf, &err);
+        if (!ok) {
+            DWORD s;
+            for (s = 0; s < take; s++) {
+                int k, ok1 = 0;
+                for (k = 0; k < 3 && !ok1; k++)
+                    ok1 = sg_read(h, (DWORD)(sec + s), 1, buf + (size_t)s * 512u, &err);
+                if (!ok1) {
+                    memset(buf + (size_t)s * 512u, 0, 512);
+                    bad_here++;
+                }
+            }
+        }
+        sec  += take;
+        buf  += (size_t)take * 512u;
+        left -= take;
+    }
+    g_sg_bad += bad_here;
+    return bad_here < n / 512u;      /* all-zero range = dead device -> abort */
+}
+
+unsigned long sp_sg_bad_count(void) { return g_sg_bad; }
 
 static unsigned ld32le(const unsigned char *p)
 {
@@ -1155,6 +1355,18 @@ void step_store_census(void)
         rep_hex("device_flags", si.dwDeviceFlags);
         ft_ll("created_ft", si.ftCreated);
         ft_ll("modified_ft", si.ftLastModified);
+
+        /* M3: DSK0 geometry for the capture lane, from this level-0 metadata
+         * pass (no extra calls - the picker must never add risk to the scan). */
+        {
+            char nz[SP_NAME];
+            sp_norm_name(dev_san, nz, (int)sizeof(nz));
+            if (strcmp(nz, "DSK0") == 0) {
+                g_dsk0_seen = 1;
+                g_dsk0_sectors = (LONGLONG)si.snNumSectors;
+                g_dsk0_bps = si.dwBytesPerSector;
+            }
+        }
 
         if (g_store_level < 1 || !pOpenStore) {
             if (!pOpenStore) rep_s("open_store", "api_absent");

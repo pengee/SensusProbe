@@ -547,13 +547,14 @@ static void test_logsieve(void)
  * 2026-12-26 night capture 215134-QT: 'nor: disabled (cfg nor absent)'). */
 static void cfg_mirror(const char *src, char *out_rd, int *out_level,
                        int *out_nor, int *out_tailscan, char *out_grab,
-                       int *out_reset, char *out_probe)
+                       int *out_reset, char *out_probe, int *out_cap)
 {
     static char buf[512];
     char *eq, *val, *resume;
     lstrcpynA(buf, src, (int)sizeof(buf));
     out_rd[0] = out_grab[0] = out_probe[0] = 0;
     *out_level = *out_nor = *out_tailscan = *out_reset = 0;
+    *out_cap = 2;                                  /* default: picker (M3) */
     for (eq = buf; *eq; ) {
         while (*eq == ' ' || *eq == '\r' || *eq == '\n' || *eq == '\t') eq++;
         if (!*eq) break;
@@ -623,6 +624,17 @@ static void cfg_mirror(const char *src, char *out_rd, int *out_level,
             }
             else if (_stricmp(eq, "reset") == 0)
                 *out_reset = atoi(val) != 0;
+            else if (_stricmp(eq, "cap") == 0) {
+                /* M3 mirror of store.c: trim both ends, auto/off, else picker */
+                char *cv = val;
+                int vl;
+                while (*cv == ' ' || *cv == '\t') cv++;
+                vl = (int)strlen(cv);
+                while (vl > 0 && (cv[vl-1] == ' ' || cv[vl-1] == '\t')) cv[--vl] = 0;
+                if (_stricmp(cv, "auto") == 0)      *out_cap = 1;
+                else if (_stricmp(cv, "off") == 0)  *out_cap = 0;
+                else                                *out_cap = 2;
+            }
             eq = resume;
         } else if (!*val) break;
         else { eq = val + 1; continue; }
@@ -632,55 +644,55 @@ static void cfg_mirror(const char *src, char *out_rd, int *out_level,
 static void test_cfg_parser(void)
 {
     char rd[24], grab[256], probe[48];
-    int level, nor, tailscan, reset;
+    int level, nor, tailscan, reset, cap;
 
     /* the exact field file that exposed the bug (4 lines, CRLF, trailing EOL) */
     cfg_mirror("rd=DSK0_\r\nprobe=tailscan\r\nnor=1\r\n"
                "grab=\\Windows\\DRF.dll,\\SD2\\APL\\flashlite4_arm.dll\r\n",
-               rd, &level, &nor, &tailscan, grab, &reset, probe);
+               rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
     CHECK(strcmp(rd, "DSK0") == 0 && tailscan == 1 && nor == 1
           && strcmp(probe, "tailscan") == 0
           && strcmp(grab, "\\Windows\\DRF.dll,\\SD2\\APL\\flashlite4_arm.dll") == 0,
           "cfg: 4-line CRLF parses ALL keys (QU multi-line regression)");
 
     /* single line still works (the only shape that ever passed in field pre-fix) */
-    cfg_mirror("rd=DSK0_\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe);
+    cfg_mirror("rd=DSK0_\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
     CHECK(strcmp(rd, "DSK0") == 0 && nor == 0 && tailscan == 0 && grab[0] == 0
           && probe[0] == 0,
           "cfg: single-line unchanged");
 
     /* bare-LF and bare-CR (the Notepad-variants trap family) */
-    cfg_mirror("nor=1\nlevel=2\n", rd, &level, &nor, &tailscan, grab, &reset, probe);
+    cfg_mirror("nor=1\nlevel=2\n", rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
     CHECK(nor == 1 && level == 2, "cfg: bare-LF multiline");
-    cfg_mirror("rd=X1\rgrab=a,b\r", rd, &level, &nor, &tailscan, grab, &reset, probe);
+    cfg_mirror("rd=X1\rgrab=a,b\r", rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
     CHECK(strcmp(rd, "X1") == 0 && strcmp(grab, "a,b") == 0, "cfg: bare-CR multiline");
 
     /* comments, case-insensitive key, junk line before a real key
      * (NOTE: spaces INSIDE a key defeat the match by design - ' NOR ' is
      * not 'nor'; only value whitespace is trimmed) */
     cfg_mirror("# note\r\nNOR=1\r\nhello world\r\nreset=1\r\n",
-               rd, &level, &nor, &tailscan, grab, &reset, probe);
+               rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
     CHECK(nor == 1 && reset == 1, "cfg: comments/junk/case survive");
 
     /* missing trailing EOL on last line */
-    cfg_mirror("level=1\nnor=1", rd, &level, &nor, &tailscan, grab, &reset, probe);
+    cfg_mirror("level=1\nnor=1", rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
     CHECK(level == 1 && nor == 1, "cfg: last line without EOL");
 
     /* QU review M1: trailing space/tab on probe= silently vanished (QN-tab
      * class re-imported). Must trim like rd= AND record the intent. */
     cfg_mirror("probe=tailscan \t\r\nlevel=1\r\n",
-               rd, &level, &nor, &tailscan, grab, &reset, probe);
+               rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
     CHECK(tailscan == 1 && strcmp(probe, "tailscan") == 0,
           "cfg: probe=tailscan trailing ws/tab trimmed (M1)");
-    cfg_mirror("probe=  tailscan\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe);
+    cfg_mirror("probe=  tailscan\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
     CHECK(tailscan == 1 && strcmp(probe, "tailscan") == 0,
           "cfg: probe= leading ws still trimmed");
 
     /* unknown probe value: LBA parse yields nothing -> recorded, never lost */
-    cfg_mirror("probe=banana\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe);
+    cfg_mirror("probe=banana\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
     CHECK(tailscan == 0 && strcmp(probe, "UNKNOWN:banana") == 0,
           "cfg: unknown probe value recorded (M1)");
-    cfg_mirror("probe=100,200,300\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe);
+    cfg_mirror("probe=100,200,300\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
     CHECK(tailscan == 0 && strcmp(probe, "lba 3") == 0, "cfg: probe LBA list counted");
 
     /* GOLDEN fixture = the FINAL-trip cfg staged on the stick 2026-12-27
@@ -690,11 +702,175 @@ static void test_cfg_parser(void)
                "probe=10747904,10846208,10944512,11337728,11804672,11829248,11927552\r\n"
                "nor=1\r\n"
                "grab=!\\SD2\\APL\\flashlite4_arm.dll\r\n",
-               rd, &level, &nor, &tailscan, grab, &reset, probe);
+               rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
     CHECK(strcmp(rd, "DSK0") == 0 && nor == 1 && tailscan == 0
           && strcmp(probe, "lba 7") == 0
           && strcmp(grab, "!\\SD2\\APL\\flashlite4_arm.dll") == 0,
           "cfg: golden final-trip file parses fully");
+
+    /* ---------------- M3: cap= capture-lane gate (mirrors store.c) ---------- */
+    cfg_mirror("cap=auto\r\nrd=DSK0_\r\n",
+               rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
+    CHECK(cap == 1 && strcmp(rd, "DSK0") == 0, "cfg: cap=auto + multiline intact");
+    cfg_mirror("cap=off\nnor=1",
+               rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
+    CHECK(cap == 0 && nor == 1, "cfg: cap=off = probe-only (hide picker)");
+    cfg_mirror("cap=pick\r\n",
+               rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
+    CHECK(cap == 2, "cfg: cap=pick explicit");
+    cfg_mirror("cap=banana\r\n",
+               rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
+    CHECK(cap == 2, "cfg: cap unknown value -> picker default");
+    cfg_mirror("cap=auto \t\r\nlevel=1\r\n",
+               rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
+    CHECK(cap == 1 && level == 1, "cfg: cap trailing ws trimmed (M1 class)");
+    cfg_mirror("nor=1\r\n",
+               rd, &level, &nor, &tailscan, grab, &reset, probe, &cap);
+    CHECK(cap == 2, "cfg: cap absent -> picker default (capture never auto-starts)");
+}
+
+/* ---------------- M3 picker model (sp.h PURE functions - the REAL device
+ * hit/toggle/plan/range math, not a mirror: probe.c + main.cpp compile the
+ * same static inline code from src/sp.h) -------------------------------- */
+static void test_ui_model(void)
+{
+    const int TT = 318;                      /* fake tile.top() (IHU_NEW) */
+    int row = -9, hit;
+    unsigned long long sb = 0, nb = 0;
+
+    /* ---- tap grid: rows ---- */
+    hit = spui_hit(400, TT + SPUI_LIST_TOP + 20, 0, TT, &row);
+    CHECK(hit == SPUI_H_ROW && row == 0, "ui: tap first row -> row 0");
+    hit = spui_hit(400, TT + SPUI_LIST_TOP + 3 * SPUI_ROW_H + 50, 0, TT, &row);
+    CHECK(hit == SPUI_H_ROW && row == 3, "ui: tap last visible row -> row 3");
+    hit = spui_hit(400, TT + SPUI_LIST_TOP - 1, 0, TT, &row);
+    CHECK(hit == SPUI_H_NONE && row == -1, "ui: tap above list -> NONE");
+    hit = spui_hit(400, TT + SPUI_LIST_TOP + SPUI_VISIBLE * SPUI_ROW_H, 0, TT, &row);
+    CHECK(hit == SPUI_H_NONE, "ui: tap below list -> NONE");
+    hit = spui_hit(10, TT + SPUI_LIST_TOP + 20, 0, TT, &row);
+    CHECK(hit == SPUI_H_NONE, "ui: tap left margin -> NONE");
+    hit = spui_hit(760, TT + SPUI_LIST_TOP + 20, 0, TT, &row);
+    CHECK(hit == SPUI_H_NONE, "ui: tap right margin -> NONE");
+
+    /* ---- tap grid: scroll window + clamp ---- */
+    CHECK(spui_scroll_clamp(0, SPUI_ROWS) == 0
+          && spui_scroll_clamp(1, SPUI_ROWS) == 1
+          && spui_scroll_clamp(9, SPUI_ROWS) == 1
+          && spui_scroll_clamp(-3, SPUI_ROWS) == 0,
+          "ui: scroll clamp (5 rows, 4 visible)");
+    hit = spui_hit(400, TT + SPUI_LIST_TOP + 20, 5, TT, &row);   /* clamp 5->1 */
+    CHECK(hit == SPUI_H_ROW && row == 1, "ui: tap with scroll clamped -> row 1");
+    hit = spui_hit(400, TT + SPUI_LIST_TOP + 3 * SPUI_ROW_H + 20, 1, TT, &row);
+    CHECK(hit == SPUI_H_ROW && row == 4, "ui: scrolled view reveals row 4");
+
+    /* ---- tap grid: button row ---- */
+    CHECK(spui_hit(60,  TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_UP, "ui: UP button");
+    CHECK(spui_hit(140, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_DOWN, "ui: DOWN button");
+    CHECK(spui_hit(300, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_START, "ui: START button");
+    CHECK(spui_hit(600, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_CANCEL, "ui: CANCEL button");
+    CHECK(spui_hit(100, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_NONE, "ui: gap between buttons -> NONE");
+    CHECK(spui_hit(600, TT + SPUI_BTN_Y - 2, 0, TT, &row) == SPUI_H_NONE, "ui: above buttons -> NONE");
+    CHECK(spui_hit(600, TT + SPUI_BTN_Y + SPUI_BTN_H, 0, TT, &row) == SPUI_H_NONE, "ui: below buttons -> NONE");
+
+    /* ---- row toggle semantics ---- */
+    {
+        int all = SP_ROW_B(0) | SP_ROW_B(1) | SP_ROW_B(2) | SP_ROW_B(3) | SP_ROW_B(4);
+        CHECK(spui_toggle(all, SP_ROW_TAIL) == (all & ~SP_ROW_B(SP_ROW_TAIL)), "ui: toggle unchecks tail");
+        CHECK(spui_toggle(spui_toggle(all, SP_ROW_TAIL), SP_ROW_TAIL) == all, "ui: toggle round-trips");
+        CHECK(spui_toggle(all, -1) == all && spui_toggle(all, 5) == all, "ui: toggle out-of-range no-op");
+        /* subsumption (amendment): tail is a byte-subset of the eMMC row */
+        CHECK(spui_subsume(all) == (all & ~SP_ROW_B(SP_ROW_TAIL)), "ui: subsume drops tail when eMMC checked");
+        CHECK(spui_subsume(SP_ROW_B(SP_ROW_EMMC) | SP_ROW_B(SP_ROW_TAIL)) == SP_ROW_B(SP_ROW_EMMC),
+              "ui: subsume eMMC+tail -> eMMC only");
+        CHECK(spui_subsume(SP_ROW_B(SP_ROW_TAIL)) == SP_ROW_B(SP_ROW_TAIL),
+              "ui: subsume leaves standalone tail");
+        CHECK(spui_subsume(SP_ROW_B(SP_ROW_NOR) | SP_ROW_B(SP_ROW_TAIL))
+                  == (SP_ROW_B(SP_ROW_NOR) | SP_ROW_B(SP_ROW_TAIL)),
+              "ui: subsume leaves NOR+tail (tail standalone alongside NOR)");
+    }
+
+    /* ---- plan + INTEGRITY RULE: capture.txt only ever from a complete
+     * cap32_run over NOR/eMMC rows (cap32_run returns 1 iff every file
+     * re-verified - see test_cap32_run abort cases); tail-only NEVER emits. ---- */
+    CHECK(spui_plan(SP_ROW_B(SP_ROW_NOR) | SP_ROW_B(SP_ROW_EMMC)) == SPUI_PLAN_CAP32, "ui: plan NOR+eMMC -> cap32");
+    CHECK(spui_plan(SP_ROW_B(SP_ROW_NOR) | SP_ROW_B(SP_ROW_EMMC) | SP_ROW_B(SP_ROW_TAIL)) == SPUI_PLAN_CAP32,
+          "ui: plan all raw -> cap32 (tail subsumed)");
+    CHECK(spui_plan(SP_ROW_B(SP_ROW_TAIL)) == SPUI_PLAN_TAIL, "ui: plan tail-only -> custom range");
+    CHECK(spui_plan(SP_ROW_B(SP_ROW_KEYS) | SP_ROW_B(SP_ROW_FORE)) == SPUI_PLAN_NONE, "ui: plan export-rows only -> NONE");
+    CHECK(spui_plan(0) == SPUI_PLAN_NONE, "ui: plan nothing -> NONE");
+    CHECK(spui_emits_catalog(SP_ROW_B(SP_ROW_NOR)) == 1, "integrity: NOR set emits capture.txt");
+    CHECK(spui_emits_catalog(SP_ROW_B(SP_ROW_EMMC) | SP_ROW_B(SP_ROW_TAIL)) == 1,
+          "integrity: eMMC(+tail subsumed) emits capture.txt");
+    CHECK(spui_emits_catalog(SP_ROW_B(SP_ROW_TAIL)) == 0, "integrity: tail-only NEVER emits capture.txt");
+    CHECK(spui_emits_catalog(SP_ROW_B(SP_ROW_KEYS)) == 0, "integrity: keys-only NEVER emits capture.txt");
+
+    /* ---- custom tail range + 256 KiB chunk boundaries ---- */
+    CHECK(spui_tail_range(13434880, 512, &sb, &nb)
+          && sb == 10747904ull * 512ull && nb == 1312ull * 0x100000ull,
+          "tail: 3.2 range 10747904..13434880 = 1312 MiB");
+    CHECK(spui_chunk_count(nb, SPUI_CHUNK) == 5248, "tail: 1312 MiB = 5248 exact 256KiB chunks");
+    CHECK(spui_tail_range(10747904, 512, &sb, &nb) == 0, "tail: device ending AT region start refuses");
+    CHECK(spui_tail_range(10747905, 512, &sb, &nb) && sb == 10747904ull * 512ull && nb == 512ull,
+          "tail: 1-sector tail");
+    CHECK(spui_chunk_count(512, SPUI_CHUNK) == 1
+          && spui_chunk_count(SPUI_CHUNK, SPUI_CHUNK) == 1
+          && spui_chunk_count(SPUI_CHUNK + 1, SPUI_CHUNK) == 2,
+          "tail: chunk count rounds up");
+    CHECK(spui_chunk_count(1312ull * 0x100000ull - 1, SPUI_CHUNK) == 5248,
+          "tail: last chunk partially used");
+
+    /* ---- free-space gate (spec D: cumulative total + 2 MiB). Real START
+     * order: subsume first (TAIL never coexists with EMMC), then trim. ---- */
+    {
+        unsigned long long rb[SPUI_ROWS];
+        int dropped = -1, kept;
+        rb[SP_ROW_NOR] = 8ull * 0x100000ull;
+        rb[SP_ROW_EMMC] = 6560ull * 0x100000ull;
+        rb[SP_ROW_TAIL] = 1312ull * 0x100000ull;
+        rb[SP_ROW_KEYS] = 0; rb[SP_ROW_FORE] = 0;
+        kept = spui_space_trim(rb, spui_subsume(7 | SP_ROW_B(SP_ROW_KEYS)),
+                               10ull * 0x100000ull, &dropped);
+        CHECK(kept == (SP_ROW_B(SP_ROW_NOR) | SP_ROW_B(SP_ROW_KEYS))
+              && dropped == SP_ROW_B(SP_ROW_EMMC),
+              "space: 10MiB free keeps NOR, unchecks eMMC visibly, keeps keys");
+        kept = spui_space_trim(rb, spui_subsume(7 | SP_ROW_B(SP_ROW_FORE)),
+                               7000ull * 0x100000ull, &dropped);
+        CHECK(kept == (SP_ROW_B(SP_ROW_NOR) | SP_ROW_B(SP_ROW_EMMC) | SP_ROW_B(SP_ROW_FORE))
+              && dropped == 0,
+              "space: 7GiB free keeps NOR+eMMC (tail was subsumed, not counted)");
+        kept = spui_space_trim(rb, SP_ROW_B(SP_ROW_TAIL), 1314ull * 0x100000ull, &dropped);
+        CHECK(kept == SP_ROW_B(SP_ROW_TAIL) && dropped == 0,
+              "space: standalone tail fits 1314MiB free (1312+2 margin exactly)");
+        kept = spui_space_trim(rb, SP_ROW_B(SP_ROW_TAIL), 1313ull * 0x100000ull, &dropped);
+        CHECK(kept == 0 && dropped == SP_ROW_B(SP_ROW_TAIL),
+              "space: 2MiB margin enforced (1313MiB free refuses 1312MiB tail)");
+        kept = spui_space_trim(rb, 7, 1ull * 0x100000ull, &dropped);
+        CHECK(kept == 0 && dropped == 7, "space: tiny stick unchecks every raw row");
+    }
+
+    /* ---- ST_* machine with fake scan results ---- */
+    CHECK(spui_state_next(1, SPUI_EV_SCAN_DONE, SPUI_CAP_OFF, 31) == 2,
+          "state: cap=off scan -> report/export -> done (today's flow)");
+    CHECK(spui_state_next(1, SPUI_EV_SCAN_DONE, SPUI_CAP_AUTO, 31) == SP_ST_CAPTURE,
+          "state: cap=auto scan -> straight to capture");
+    CHECK(spui_state_next(1, SPUI_EV_SCAN_DONE, SPUI_CAP_PICK, 31) == SP_ST_TARGETS,
+          "state: picker shown after scan (capture NEVER auto-starts)");
+    CHECK(spui_state_next(SP_ST_TARGETS, SPUI_EV_START, SPUI_CAP_PICK, 0) == SP_ST_TARGETS,
+          "state: START with nothing selected stays on picker");
+    CHECK(spui_state_next(SP_ST_TARGETS, SPUI_EV_START, SPUI_CAP_PICK, SP_ROW_B(SP_ROW_KEYS)) == SP_ST_CAPTURE,
+          "state: START keys-only -> capture lane (export pass, no raw)");
+    CHECK(spui_state_next(SP_ST_TARGETS, SPUI_EV_START, SPUI_CAP_PICK, SP_ROW_B(SP_ROW_NOR)) == SP_ST_CAPTURE,
+          "state: START NOR -> capture");
+    CHECK(spui_state_next(SP_ST_TARGETS, SPUI_EV_CANCEL, SPUI_CAP_PICK, 31) == 3,
+          "state: picker CANCEL path cancels cleanly");
+    CHECK(spui_state_next(SP_ST_CAPTURE, SPUI_EV_CANCEL, SPUI_CAP_PICK, 31) == 3,
+          "state: cancel during capture -> cancelled");
+    CHECK(spui_state_next(SP_ST_CAPTURE, SPUI_EV_CAP_DONE, SPUI_CAP_PICK, 31) == 2,
+          "state: capture done -> done");
+    CHECK(spui_state_next(1, SPUI_EV_CANCEL, SPUI_CAP_PICK, 31) == 3,
+          "state: cancel during scan -> cancelled");
+    CHECK(spui_state_next(SP_ST_TARGETS, SPUI_EV_SCAN_DONE, SPUI_CAP_PICK, 31) == SP_ST_TARGETS,
+          "state: invalid transition is a no-op");
 }
 
 /* ---------------- cap32: M3 capture format core (spec docs/m3_format_parity) ----------------
@@ -785,6 +961,7 @@ static void cap_prep(const char *rootA, Cap32Job *j)
     j->vol_ok = cap_vol_ok;
     j->cancelled = cap_cancel;
     j->targets = CAP32_T_ALL;
+    j->nor_bytes = CAP32_NOR_BYTES_30;                 /* host goldens = 3.0 shape; 3.2 case sets own size */
     j->total_sectors = 4096;                       /* 2 MiB default */
     j->part_mib = 8;
     g_rd_fault_src = 0xFFFFFFFF; g_rd_fault_after = -1; g_rd_calls = 0;
@@ -1110,6 +1287,40 @@ static void test_cap32_run(void)
     cap_prep(rA, &g_job);
     g_job.vol_ok = NULL; g_job.vol_id = NULL;
     CHECK(cap32_run(&g_job) == 0 && strstr(g_job.err, "identity") != NULL, "cap32: volume identity mandatory");
+    /* NOR size discipline (2026-12-27): nor-full.bin is DEVICE-sized. 3.0's
+     * 8 MiB constant silently truncated 3.2 DRF1 (12,582,912 B, keys above
+     * the 8 MiB line). Locks: unset size refused; 3.2 size reaches both the
+     * catalog record and the published file. */
+    cap_prep(rA, &g_job);
+    g_job.targets = CAP32_T_NOR; g_job.nor_bytes = 0;
+    CHECK(cap32_run(&g_job) == 0 && strstr(g_job.err, "nor_bytes") != NULL,
+          "cap32: T_NOR without device size refused");
+    cap_del_tree(rA); CreateDirectoryA(rA, NULL);
+    cap_prep(rA, &g_job);
+    g_job.targets = CAP32_T_NOR; g_job.nor_bytes = CAP32_NOR_BYTES_32;
+    CHECK(cap32_run(&g_job) == 1, "cap32: 3.2 device-sized NOR run");
+    w2u(g_job.session_dir, sA, (int)sizeof(sA));
+    {   char fp[3 * MAX_PATH];
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        lstrcpynA(fp, sA, (int)sizeof(fp));
+        catA(fp, (int)sizeof(fp), "\\nor-full.bin");
+        CHECK(GetFileAttributesExA(fp, GetFileExInfoStandard, &fa) &&
+              fa.nFileSizeLow == 12582912u && fa.nFileSizeHigh == 0,
+              "cap32: published nor-full.bin = 12,582,912 B (not 3.0's 8 MiB)");
+        lstrcpynA(fp, sA, (int)sizeof(fp));
+        catA(fp, (int)sizeof(fp), "\\capture.txt");
+        {   HANDLE hc = CreateFileA(fp, GENERIC_READ, FILE_SHARE_READ, NULL,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            char catbuf[256]; DWORD rd = 0;
+            if (hc != INVALID_HANDLE_VALUE) {
+                ReadFile(hc, catbuf, (DWORD)sizeof(catbuf) - 1, &rd, NULL);
+                CloseHandle(hc);
+            }
+            catbuf[rd] = 0;
+            CHECK(rd > 0 && strstr(catbuf, " 12582912 nor-full.bin") != NULL,
+                  "cap32: catalog record size = 12582912 (truncation-class guard)");
+        }
+    }
     cap_del_tree(rA);
 }
 
@@ -1127,6 +1338,7 @@ int main(void)
     test_autoladder();
     test_logsieve();
     test_cfg_parser();
+    test_ui_model();
     test_cap32_names();
     test_cap32_planner();
     test_cap32_catalog();

@@ -175,7 +175,12 @@ def check_sls13n(d, args):
         fail("capture.txt must not list itself (Catalog.h rejects it)")
 
     # IHU-3.0 completeness (Ihu30Format.h::complete) -- geometry parameterized
-    nor, parts = NOR_BYTES, []
+    # NOTE 2026-12-27: nor-full.bin is DEVICE-sized (3.0: 8 MiB; 3.2 DRF1:
+    # 12,582,912 B). Pass --nor-bytes on non-3.0 sets or you get a warn.
+    nor, parts = (args.nor_bytes or NOR_BYTES), []
+    if device != "ihu-3.0" and not args.nor_bytes:
+        warn(f"nor-full.bin expected size defaults to IHU-3.0 8 MiB; device tag "
+             f"'{device}' -> pass --nor-bytes (3.2 DRF1 = 12582912)")
     if device == "ihu-3.0" or args.sectors or args.part_mib != IHU30_PART_MIB:
         sectors = args.sectors or IHU30_SECTORS
         part_mib = args.part_mib
@@ -346,6 +351,10 @@ def main():
                          f"check (default {IHU30_SECTORS} for IHU-3.0)")
     ap.add_argument("--part-mib", type=int, default=IHU30_PART_MIB,
                     help="part size for the sls13n geometry check (8..2048)")
+    ap.add_argument("--nor-bytes", type=int, default=0,
+                    help="expected nor-full.bin size - DEVICE-sized, not a format "
+                         f"constant (3.0 = {8 * 1024 * 1024}, 3.2 DRF1 = 12582912; "
+                         "default 0 = IHU-3.0 value + warn on other tags)")
     args = ap.parse_args()
 
     d = args.capture_dir

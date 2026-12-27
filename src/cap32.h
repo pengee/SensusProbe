@@ -29,7 +29,14 @@ extern "C" {
 #define CAP32_SIDECAR_NAME  "emmc.txt"
 #define CAP32_NOR_NAME      "nor-full.bin"
 #define CAP32_SESSION_PFX   "capture-"         /* + YYYYMMDD-HHMMSS [-01..-99], LOCAL time */
-#define CAP32_NOR_BYTES     0x00800000ul       /* nor-full.bin exact (Ihu30Format norBytes) */
+/* nor-full.bin is DEVICE-sized, NOT a format constant: 3.0 factory NOR = 8 MiB
+ * (Ihu30Format norBytes), 3.2 DRF1 = 12,582,912 B (FILE_END oracle, field x3).
+ * 3.2 keys live ABOVE 8 MiB (UI_ANDROIDAUTO @0xA80800 per nor_table_decode),
+ * so the job MUST carry the device size - a 3.0-sized publish silently
+ * truncates a 3.2 dump. job.nor_bytes=0 with T_NOR -> run REFUSES. */
+#define CAP32_NOR_BYTES_30  0x00800000ul
+#define CAP32_NOR_BYTES_32  12582912ul
+#define CAP32_NOR_MAX       0x04000000ul       /* sanity ceiling for job.nor_bytes */
 #define CAP32_PART_MIB_DEF  256ul              /* app mode = --parts --part-mib 256 */
 #define CAP32_PART_MIB_MIN  8ul                /* their CLI gate 8..2048 */
 #define CAP32_PART_MIB_MAX  2048ul
@@ -151,6 +158,10 @@ typedef struct {
     unsigned long    total_sectors;   /* 3.2 DSK0: 13434880 */
     unsigned long    bytes_per_sector;/* 0 => 512 */
     unsigned long    part_mib;        /* 0 => CAP32_PART_MIB_DEF */
+    /* NOR size in bytes (used with CAP32_T_NOR). REQUIRED >0 when NOR is
+     * selected; caller MUST source it from the device (cap32_drf1_size),
+     * never from a constant - see CAP32_NOR_BYTES_* note above. */
+    unsigned long long nor_bytes;
     int              emit_sidecar;    /* emmc.txt: DEFAULT OFF (DERIVED-UNV) */
     const SYSTEMTIME *stamp;          /* LOCAL time for the session name */
     const char      *vol_id;          /* identity captured at start (below) */
@@ -178,6 +189,7 @@ int cap32_run(Cap32Job *job);
  * does NOT apply here, see nor.c header). NOR reader implementation the UI
  * can pass straight into Cap32Job.read_range via a thin dispatcher. */
 void *cap32_drf1_open(const WCHAR *dev);        /* NULL arg => L"DRF1:" */
+unsigned long long cap32_drf1_size(void *v);    /* FILE_END oracle; 0 = unreadable */
 int   cap32_drf1_read(void *v, unsigned long long off, void *dst, unsigned long n);
 void  cap32_drf1_close(void *v);
 
