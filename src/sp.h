@@ -125,10 +125,19 @@ void ui_snapshot(char *status, int cstat, char *result, int cres,
  * is a constant 0 while VISIBLE >= ROWS. */
 #define SPUI_ROWS      5
 #define SPUI_VISIBLE   SPUI_ROWS                      /* all rows visible      */
-#define SPUI_ROW_H     54                             /* row pitch, px         */
+/* RA ERGO (field, QZ run): with ROW_H 54 the button band sat at screen
+ * 840..912 - where this touchscreen demonstrably under-reports (all 12 QY
+ * taps that hit anything were y <= 822; the QZ START only responded on its
+ * very top edge - digitizer Y compresses ~3% near the bottom edge). Rows
+ * 54->44 and gap 12->8 lift START/CANCEL into the PROVEN band (oldHmi
+ * 786..876 / newHmi 770..860) and BTN_H 72->90 buys back the target area
+ * lost to the same compression. Header band (0..144) stays reserved -
+ * shell-crop risk not worth it; numbers re-checkable against the QZ run's
+ * 'tap ignored' INPUT lines once the stick is home. */
+#define SPUI_ROW_H     44                             /* row pitch, px         */
 #define SPUI_LIST_TOP  224                            /* first row top, from tile top */
-#define SPUI_BTN_Y     (SPUI_LIST_TOP + SPUI_VISIBLE * SPUI_ROW_H + 12)
-#define SPUI_BTN_H     72
+#define SPUI_BTN_Y     (SPUI_LIST_TOP + SPUI_VISIBLE * SPUI_ROW_H + 8)
+#define SPUI_BTN_H     90
 #define SPUI_TEXTW     96                             /* paint row text width  */
 #define SPUI_HIT_X0    24
 #define SPUI_HIT_X1    744

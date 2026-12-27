@@ -741,6 +741,12 @@ static void test_ui_model(void)
     /* ---- tap grid: rows (QZ: all SPUI_ROWS visible, no scroll window) ---- */
     CHECK(SPUI_VISIBLE >= SPUI_ROWS, "ui: every row visible - scroll is retired (QY dead-arrow finding)");
     CHECK(SPUI_BTN_Y + SPUI_BTN_H <= 587, "ui: buttons fit the SMALLER tile variant (587px)");
+    /* RA touch-edge locks: keep the control row inside the touch-proven band
+     * (field: nothing above y~822 screen ever missed; 840+ under-reports).
+     * Button top on BOTH tile variants must start at or below the old QY
+     * success line: oldHmi 334+BTN_Y <= 822, newHmi 318+BTN_Y <= 822. */
+    CHECK(334 + SPUI_BTN_Y <= 822, "ui: RA button band starts within proven touch zone (oldHmi)");
+    CHECK(SPUI_ROW_H >= 40 && SPUI_BTN_H >= 72, "ui: glove-sized rows (>=40) and grown button (>=72)");
     hit = spui_hit(400, TT + SPUI_LIST_TOP + 20, 0, TT, &row);
     CHECK(hit == SPUI_H_ROW && row == 0, "ui: tap first row -> row 0");
     hit = spui_hit(400, TT + SPUI_LIST_TOP + (SPUI_ROWS - 1) * SPUI_ROW_H + 20, 0, TT, &row);

@@ -303,7 +303,7 @@ static void PaintPicker(QPainter &painter, const QRect &tile)
         lstrcpynA(line, (mask & SP_ROW_B(r)) ? "[x] " : "[ ] ", (int)sizeof(line));
         catA(line, (int)sizeof(line), rows[r]);
         painter.setPen((mask & SP_ROW_B(r)) ? QColor(140, 230, 160) : QColor(150, 160, 175));
-        painter.drawText(QPoint(32, ry + 38), QString::fromUtf8(line));
+        painter.drawText(QPoint(32, ry + 30), QString::fromUtf8(line));  /* RA: 30px text in the 38px RA row box */
     }
 
     /* button row: START + CANCEL (rects = spui_hit). QZ: the ^/v scroll
