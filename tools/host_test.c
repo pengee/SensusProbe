@@ -13,6 +13,7 @@
 #include "../src/sp.h"
 #include "../src/spstate.h"
 #include "../src/logsieve.h"
+#include "../src/cap32.h"
 
 /* log_msg lives in log.c on the target; stub here (also captures last lines
  * so the shadow-mirror feature can be asserted) */
@@ -696,6 +697,422 @@ static void test_cfg_parser(void)
           "cfg: golden final-trip file parses fully");
 }
 
+/* ---------------- cap32: M3 capture format core (spec docs/m3_format_parity) ----------------
+ * Runs the REAL publish state machine against .\host_out\cap32 (same Win32
+ * file-API subset the CE7 target uses): golden catalog, geometry, closed-set
+ * grammar, fresh-only session retry, abort-first-failure, sidecar gate. */
+static char      g_cap_root[MAX_PATH];             /* ".\host_out\cap32" */
+static SYSTEMTIME g_cap_st;
+static WCHAR     g_cap_wroot[MAX_PATH];
+static Cap32Job  g_job;
+
+/* deterministic synthetic source; fault injection: fail on reader call #k of `src` */
+static unsigned g_rd_fault_src = 0xFFFFFFFF;
+static int g_rd_fault_after = -1, g_rd_calls;
+static int cap_reader(void *ctx, int src, unsigned long long off, void *dst, unsigned long n)
+{
+    unsigned char *d = (unsigned char *)dst;
+    unsigned long i;
+    (void)ctx;
+    g_rd_calls++;
+    if ((unsigned)src == g_rd_fault_src && g_rd_calls >= g_rd_fault_after) return 0;
+    for (i = 0; i < n; i++)
+        d[i] = (unsigned char)((off + i) * 131u + (unsigned)src * 7u + 3u);
+    return 1;
+}
+static int g_vol_calls, g_vol_kill_after = -1;
+static int cap_vol_ok(void *ctx) { (void)ctx; return g_vol_kill_after >= 0 && ++g_vol_calls > g_vol_kill_after ? 0 : 1; }
+static int g_cancel_calls, g_cancel_after = -1;
+static int cap_cancel(void *ctx) { (void)ctx; return g_cancel_after >= 0 && ++g_cancel_calls > g_cancel_after; }
+
+static void cap_del_tree(const char *dir)
+{
+    char pat[3 * MAX_PATH], f[3 * MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    lstrcpynA(pat, dir, (int)sizeof(pat));
+    catA(pat, (int)sizeof(pat), "\\*");
+    h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+        lstrcpynA(f, dir, (int)sizeof(f));
+        catA(f, (int)sizeof(f), "\\");
+        catA(f, (int)sizeof(f), fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) cap_del_tree(f);
+        else { SetFileAttributesA(f, FILE_ATTRIBUTE_NORMAL); DeleteFileA(f); }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    RemoveDirectoryA(dir);
+}
+static void cap_count(const char *dir, int *files, int *partials)
+{
+    char pat[3 * MAX_PATH], f[3 * MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    (void)f;
+    *files = 0; *partials = 0;
+    lstrcpynA(pat, dir, (int)sizeof(pat));
+    catA(pat, (int)sizeof(pat), "\\*");
+    h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+        (*files)++;
+        if (strstr(fd.cFileName, ".partial")) (*partials)++;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+static int cap_read_file(const char *path, char *buf, int cap, DWORD *n_out)
+{
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD n = 0;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (!ReadFile(h, buf, (DWORD)(cap - 1), &n, NULL)) { CloseHandle(h); return 0; }
+    CloseHandle(h);
+    buf[n] = 0;
+    if (n_out) *n_out = n;
+    return 1;
+}
+static void cap_prep(const char *rootA, Cap32Job *j)
+{
+    CreateDirectoryA(rootA, NULL);
+    memset(j, 0, sizeof(*j));
+    MultiByteToWideChar(CP_UTF8, 0, rootA, -1, g_cap_wroot, MAX_PATH);
+    j->root = g_cap_wroot;
+    j->stamp = &g_cap_st;
+    j->read_range = cap_reader;
+    j->vol_ok = cap_vol_ok;
+    j->cancelled = cap_cancel;
+    j->targets = CAP32_T_ALL;
+    j->total_sectors = 4096;                       /* 2 MiB default */
+    j->part_mib = 8;
+    g_rd_fault_src = 0xFFFFFFFF; g_rd_fault_after = -1; g_rd_calls = 0;
+    g_vol_calls = 0; g_vol_kill_after = -1;
+    g_cancel_calls = 0; g_cancel_after = -1;
+}
+
+static void test_cap32_names(void)
+{
+    char l48[49];
+    CHECK(cap32_leaf_ok("emmc-000.bin"), "cap32: leaf ok");
+    CHECK(!cap32_leaf_ok(""), "cap32: leaf empty rejected");
+    CHECK(!cap32_leaf_ok("a b"), "cap32: leaf space rejected");
+    memset(l48, 'x', 48); l48[48] = 0;
+    CHECK(!cap32_leaf_ok(l48), "cap32: leaf 48 chars rejected");
+    l48[47] = 0;
+    CHECK(cap32_leaf_ok(l48), "cap32: leaf 47 chars ok");
+    { char ctl[8]; lstrcpynA(ctl, "ab\1cd", (int)sizeof(ctl)); CHECK(!cap32_leaf_ok(ctl), "cap32: leaf control char rejected"); }
+    CHECK(cap32_managed_ok("nor-full.bin") && cap32_managed_ok("emmc.txt")
+          && cap32_managed_ok("capture.txt") && cap32_managed_ok("emmc-042.bin"),
+          "cap32: managed vocabulary positives");
+    CHECK(!cap32_managed_ok("emmc-42.bin"), "cap32: 2-digit part rejected");
+    CHECK(!cap32_managed_ok("emmc-0042.bin"), "cap32: 4-digit part rejected");
+    CHECK(!cap32_managed_ok("EMMC-042.BIN"), "cap32: vocabulary case-sensitive");
+    CHECK(!cap32_managed_ok("DONE.txt"), "cap32: DONE.txt not managed (D7)");
+    CHECK(!cap32_managed_ok("SensusProbe-run.txt"), "cap32: stick live log not managed (D7)");
+    CHECK(cap32_managed_ok("emmc-001.bin.partial"), "cap32: .partial tolerated AS A NAME (scanner)");
+}
+
+static void test_cap32_planner(void)
+{
+    static Cap32Part parts[CAP32_MAX_PARTS];
+    Cap32Geom g;
+    int n, i;
+    unsigned long long sum;
+
+    g.total_sectors = 13533184; g.bytes_per_sector = 512; g.part_mib = 256;   /* IHU-3.0 */
+    n = cap32_plan_parts(&g, parts, CAP32_MAX_PARTS);
+    CHECK(n == 26, "cap32: 3.0 -> 26 parts");
+    CHECK(parts[0].bytes == 268435456ull && strcmp(parts[0].leaf, "emmc-000.bin") == 0,
+          "cap32: part0 256 MiB, leaf emmc-000.bin");
+    CHECK(parts[25].bytes == 218103808ull && strcmp(parts[25].leaf, "emmc-025.bin") == 0,
+          "cap32: 3.0 tail 208 MiB (6608-25*256)");
+    for (sum = 0, i = 0; i < n; i++) sum += parts[i].bytes;
+    CHECK(sum == 6928990208ull, "cap32: 3.0 full coverage 6,928,990,208 B");
+    CHECK(parts[1].start_byte == 268435456ull && parts[1].start_sector == 524288
+          && parts[25].start_sector == 13107200, "cap32: contiguous ranges (bytes+sectors)");
+
+    g.total_sectors = 13434880;                                          /* IHU-3.2 DSK0 */
+    n = cap32_plan_parts(&g, parts, CAP32_MAX_PARTS);
+    CHECK(n == 26 && parts[25].bytes == 167772160ull, "cap32: 3.2 -> 26 parts, 160 MiB tail");
+    for (sum = 0, i = 0; i < n; i++) sum += parts[i].bytes;
+    CHECK(sum == 6878658560ull, "cap32: 3.2 full coverage 6,878,658,560 B");
+
+    g.total_sectors = 32768;                                             /* 16 MiB @256 */
+    n = cap32_plan_parts(&g, parts, CAP32_MAX_PARTS);
+    CHECK(n == 1 && parts[0].bytes == 16777216ull, "cap32: exact multiple -> 1 part");
+    g.total_sectors = 20480; g.part_mib = 8;                             /* 10 MiB @8 */
+    n = cap32_plan_parts(&g, parts, CAP32_MAX_PARTS);
+    CHECK(n == 2 && parts[0].bytes == 8388608ull && parts[1].bytes == 2097152ull,
+          "cap32: 10 MiB @8 -> 8 + 2 (short tail)");
+
+    g.total_sectors = 1015808; g.part_mib = 8;                           /* 496 MiB = 62 parts */
+    CHECK(cap32_plan_parts(&g, parts, CAP32_MAX_PARTS) == -1, "cap32: 62 parts refused (63-rec budget)");
+    g.total_sectors = 13434880;
+    g.part_mib = 7;    CHECK(cap32_plan_parts(&g, parts, CAP32_MAX_PARTS) == -1, "cap32: part-mib 7 rejected");
+    g.part_mib = 2049; CHECK(cap32_plan_parts(&g, parts, CAP32_MAX_PARTS) == -1, "cap32: part-mib 2049 rejected");
+    g.part_mib = 256;  g.bytes_per_sector = 1024;
+    CHECK(cap32_plan_parts(&g, parts, CAP32_MAX_PARTS) == -1, "cap32: bytes/sector != 512 rejected");
+    g.bytes_per_sector = 512; g.total_sectors = 0;
+    CHECK(cap32_plan_parts(&g, parts, CAP32_MAX_PARTS) == -1, "cap32: zero sectors rejected");
+    g.total_sectors = 3;                                                 /* 1536 B (no whole MiB) */
+    n = cap32_plan_parts(&g, parts, CAP32_MAX_PARTS);
+    CHECK(n == 1 && parts[0].bytes == 1536 && parts[0].sectors == 3,
+          "cap32: sub-MiB device fully covered (byte-ceil, planner NOTE)");
+}
+
+static void test_cap32_catalog(void)
+{
+    /* golden = docs/m3_format_parity_20261226.md 2.3 (fixture CRCs), ihu-3.0 tag */
+    static const char GOLD30[] =
+        "SENSUS-CAPTURE-1 ihu-3.0\r\n"
+        "BA3B3B71 8388608 nor-full.bin\r\n"
+        "FF045123 268435456 emmc-000.bin\r\n"
+        "FF045123 218103808 emmc-025.bin\r\n"
+        "01020304 781 emmc.txt\r\n";
+    Buf o;
+    Cap32Cat c;
+
+    cap32_cat_init(&c);
+    CHECK(strcmp(c.tag, "ihu-3.2") == 0, "cap32: default device tag ihu-3.2");
+    cap32_cat_tag(&c, "ihu-3.0");
+    CHECK(cap32_cat_add(&c, "nor-full.bin", 0xBA3B3B71, 8388608)
+          && cap32_cat_add(&c, "emmc-000.bin", 0xFF045123, 268435456)
+          && cap32_cat_add(&c, "emmc-025.bin", 0xFF045123, 218103808)
+          && cap32_cat_add(&c, "emmc.txt", 0x01020304, 781), "cap32: golden records accepted");
+    buf_init(&o);
+    CHECK(cap32_cat_render(&c, &o) && o.p && o.len == strlen(GOLD30)
+          && strcmp(o.p, GOLD30) == 0, "cap32: golden catalog byte-exact (D1/D11, CRLF, upper CRC)");
+    buf_free(&o);
+
+    cap32_cat_init(&c);
+    cap32_cat_tag(&c, "has space");
+    CHECK(strcmp(c.tag, "ihu-3.2") == 0, "cap32: tag with space rejected");
+    CHECK(!cap32_cat_add(&c, "capture.txt", 1, 10), "cap32: catalog never lists itself");
+    CHECK(!cap32_cat_add(&c, "emmc-000.bin.partial", 1, 10), "cap32: .partial record rejected");
+    CHECK(!cap32_cat_add(&c, "emmc-000.bin", 1, 0), "cap32: zero-size record rejected");
+    CHECK(!cap32_cat_add(&c, "nor_full.bin", 1, 10), "cap32: non-managed record rejected");
+    CHECK(cap32_cat_add(&c, "emmc-000.bin", 0xDEADBEEF, 4096), "cap32: managed record accepted");
+    CHECK(!cap32_cat_add(&c, "emmc-000.bin", 1, 10), "cap32: duplicate leaf rejected");
+    {   /* 63 records fill, 64th rejected (MaxFiles-1) */
+        int i2, ok63 = 1;
+        cap32_cat_init(&c);
+        for (i2 = 0; i2 < 61; i2++) {
+            char lf[16], d3[4];
+            d3[0] = (char)('0' + (i2 / 100) % 10); d3[1] = (char)('0' + (i2 / 10) % 10);
+            d3[2] = (char)('0' + i2 % 10); d3[3] = 0;
+            lstrcpynA(lf, "emmc-", (int)sizeof(lf));
+            catA(lf, (int)sizeof(lf), d3);
+            catA(lf, (int)sizeof(lf), ".bin");
+            if (!cap32_cat_add(&c, lf, 0x11111111, 1)) ok63 = 0;
+        }
+        ok63 = ok63 && cap32_cat_add(&c, "nor-full.bin", 1, 1) && cap32_cat_add(&c, "emmc.txt", 1, 1);
+        CHECK(ok63 && c.n == 63 && !cap32_cat_add(&c, "nor-full2.bin", 1, 1)
+              && !cap32_cat_add(&c, "emmc.txt", 2, 2), "cap32: 63-record budget enforced");
+    }
+}
+
+static void test_cap32_sidecar(void)
+{
+    static Cap32Part parts[8];
+    unsigned long crcs[8];
+    Cap32Geom g;
+    Buf o;
+    int n;
+    g.total_sectors = 20480; g.bytes_per_sector = 512; g.part_mib = 8;
+    n = cap32_plan_parts(&g, parts, 8);
+    crcs[0] = 0x11111111; crcs[1] = 0x22222222;
+    buf_init(&o);
+    CHECK(cap32_sidecar_render(&g, parts, n, crcs, 0xDEDD244A, &o) && o.p, "cap32: sidecar renders");
+    CHECK(strncmp(o.p, "SENSUS-EMMC-1 ihu-3.2 8 512 20480 DEDD244A\r\n", 44) == 0,
+          "cap32: sidecar magic line shape");
+    CHECK(strstr(o.p, "Format=parts files=2 sectors=20480\r\n") != NULL, "cap32: sidecar mode line");
+    CHECK(strstr(o.p, "0 16384 8388608 11111111\r\n") != NULL, "cap32: sidecar part0 record");
+    CHECK(strstr(o.p, "16384 4096 2097152 22222222\r\n") != NULL, "cap32: sidecar part1 record");
+    CHECK(strstr(o.p, "IHU 3.2 DSK0: 20480 x 512 bytes, MBR CRC32 DEDD244A\r\n") != NULL,
+          "cap32: sidecar identity line (DERIVED-UNV)");
+    CHECK(o.len < 8192, "cap32: sidecar < 8 KiB");
+    buf_free(&o);
+}
+
+static void test_cap32_session(void)
+{
+    WCHAR wout[2 * MAX_PATH], wroot[MAX_PATH];
+    char nm[40], full[3 * MAX_PATH];
+    int attempt, files, partials;
+
+    memset(&g_cap_st, 0, sizeof(g_cap_st));
+    g_cap_st.wYear = 2026; g_cap_st.wMonth = 12; g_cap_st.wDay = 26;
+    g_cap_st.wHour = 10; g_cap_st.wMinute = 11; g_cap_st.wSecond = 12;
+    lstrcpynA(g_cap_root, ".\\host_out\\cap32", (int)sizeof(g_cap_root));
+    CreateDirectoryA(".\\host_out", NULL);
+    cap_del_tree(g_cap_root);
+    CreateDirectoryA(g_cap_root, NULL);
+
+    CHECK(cap32_session_name(&g_cap_st, 0, nm, (int)sizeof(nm))
+          && strcmp(nm, "capture-20261226-101112") == 0, "cap32: session name (LOCAL shape, D5)");
+    CHECK(cap32_session_name(&g_cap_st, 7, nm, (int)sizeof(nm))
+          && strcmp(nm, "capture-20261226-101112-07") == 0, "cap32: collision suffix -07");
+    CHECK(!cap32_session_name(&g_cap_st, 100, nm, (int)sizeof(nm)), "cap32: attempt 100 rejected");
+
+    MultiByteToWideChar(CP_UTF8, 0, g_cap_root, -1, wroot, MAX_PATH);
+    CHECK(cap32_session_create(wroot, &g_cap_st, wout, (int)(sizeof(wout) / sizeof(wout[0])), &attempt)
+          && attempt == 0, "cap32: fresh create attempt 0");
+    /* sentinel inside attempt-0 dir proves a retry never enters/replaces it */
+    lstrcpynA(full, g_cap_root, (int)sizeof(full));
+    catA(full, (int)sizeof(full), "\\capture-20261226-101112\\sentinel.txt");
+    { HANDLE h = CreateFileA(full, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+      if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+    CHECK(cap32_session_create(wroot, &g_cap_st, wout, (int)(sizeof(wout) / sizeof(wout[0])), &attempt)
+          && attempt == 1, "cap32: collision -> -01, never reuse (D5/D6)");
+    {   /* fill -02..-99, then the planner must refuse (100 tries) */
+        int i2;
+        for (i2 = 2; i2 <= 99; i2++) {
+            char p2[3 * MAX_PATH], d2[3];
+            lstrcpynA(p2, g_cap_root, (int)sizeof(p2));
+            catA(p2, (int)sizeof(p2), "\\capture-20261226-101112-");
+            d2[0] = (char)('0' + i2 / 10); d2[1] = (char)('0' + i2 % 10); d2[2] = 0;
+            catA(p2, (int)sizeof(p2), d2);
+            CreateDirectoryA(p2, NULL);
+        }
+    }
+    CHECK(!cap32_session_create(wroot, &g_cap_st, wout, (int)(sizeof(wout) / sizeof(wout[0])), &attempt),
+          "cap32: 100 names taken -> refuse, no deletion");
+    CHECK(GetFileAttributesA(full) != INVALID_FILE_ATTRIBUTES, "cap32: existing session content untouched");
+    (void)files; (void)partials;
+}
+
+static void test_cap32_pub(void)
+{
+    char dir[3 * MAX_PATH], fin[3 * MAX_PATH];
+    WCHAR wdir[MAX_PATH];
+    static BYTE blob[300];
+    Cap32Rec rec;
+    unsigned long crc;
+    int i;
+
+    lstrcpynA(dir, g_cap_root, (int)sizeof(dir));
+    catA(dir, (int)sizeof(dir), "\\pub");
+    cap_del_tree(dir);
+    CreateDirectoryA(dir, NULL);
+    MultiByteToWideChar(CP_UTF8, 0, dir, -1, wdir, MAX_PATH);
+    for (i = 0; i < 300; i++) blob[i] = (unsigned char)(i * 7);
+    crc = crc32_update(0, blob, sizeof(blob));
+    CHECK(cap32_pub_mem(wdir, "emmc.txt", blob, 300), "cap32: pub_mem publish+verify");
+    lstrcpynA(rec.leaf, "emmc.txt", (int)sizeof(rec.leaf));
+    rec.bytes = 300; rec.crc32 = crc;
+    CHECK(cap32_verify_file(wdir, &rec), "cap32: verify_file passes on clean media");
+    CHECK(!cap32_pub_mem(wdir, "emmc.txt", blob, 300), "cap32: second publish REFUSED (fresh-only D6)");
+    /* mutate on media -> CRC reject */
+    lstrcpynA(fin, dir, (int)sizeof(fin));
+    catA(fin, (int)sizeof(fin), "\\emmc.txt");
+    { HANDLE h = CreateFileA(fin, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+      if (h != INVALID_HANDLE_VALUE) {
+          unsigned char z = (unsigned char)(blob[5] ^ 0xFF); DWORD w;
+          SetFilePointer(h, 5, NULL, FILE_BEGIN);
+          WriteFile(h, &z, 1, &w, NULL);
+          CloseHandle(h);
+      } }
+    CHECK(!cap32_verify_file(wdir, &rec), "cap32: flipped byte caught by CRC re-verify");
+    CHECK(!cap32_pub_mem(wdir, "evil.txt", blob, 300), "cap32: non-managed leaf not publishable");
+    CHECK(!cap32_pub_mem(wdir, "emmc.txt", NULL, 0), "cap32: empty publish rejected");
+    CHECK(!cap32_space_ok(wdir, 1ull << 60), "cap32: absurd space demand refused");
+    CHECK(cap32_space_ok(wdir, 1024), "cap32: tiny space demand passes");
+}
+
+static void test_cap32_run(void)
+{
+    char rA[3 * MAX_PATH], sA[3 * MAX_PATH], fin[3 * MAX_PATH];
+    static char catbuf[8192];
+    DWORD cn = 0;
+    int files, partials;
+
+    lstrcpynA(rA, g_cap_root, (int)sizeof(rA));
+    catA(rA, (int)sizeof(rA), "\\full");
+
+    /* happy full set: NOR + 20 MiB eMMC @8 MiB (8/8/4) + sidecar ON */
+    cap_del_tree(rA); CreateDirectoryA(rA, NULL);
+    cap_prep(rA, &g_job);
+    g_job.total_sectors = 40960;
+    g_job.emit_sidecar = 1;
+    CHECK(cap32_run(&g_job) == 1 && g_job.session_dir[0] && g_job.published == 5,
+          "cap32: full run publishes complete set (NOR+3 parts+sidecar+marker)");
+    w2u(g_job.session_dir, sA, (int)sizeof(sA));
+    CHECK(strcmp(sA + strlen(sA) - 23, "capture-20261226-101112") == 0, "cap32: session dir name from stamp");
+    cap_count(sA, &files, &partials);
+    CHECK(files == 6 && partials == 0, "cap32: closed folder = 6 files, no .partial (D7)");
+    { lstrcpynA(fin, sA, (int)sizeof(fin)); catA(fin, (int)sizeof(fin), "\\capture.txt"); }
+    CHECK(cap_read_file(fin, catbuf, (int)sizeof(catbuf), &cn)
+          && memcmp(catbuf, "SENSUS-CAPTURE-1 ihu-3.2\r\n", 26) == 0, "cap32: emitted catalog header");
+    CHECK(strstr(catbuf, " 8388608 nor-full.bin\r\n") != NULL
+          && strstr(catbuf, " 4194304 emmc-002.bin\r\n") != NULL, "cap32: catalog has NOR + 4 MiB short tail");
+    CHECK(cn >= 11 && memcmp(catbuf + cn - 11, " emmc.txt\r\n", 11) == 0, "cap32: emmc.txt is LAST record (D9)");
+    CHECK(strstr(catbuf, "capture.txt") == NULL, "cap32: catalog does not list itself");
+
+    /* sidecar DEFAULT OFF: no emmc.txt; last record = last part */
+    cap_del_tree(rA); CreateDirectoryA(rA, NULL);
+    cap_prep(rA, &g_job);
+    g_job.total_sectors = 40960;                      /* emit_sidecar stays 0 */
+    CHECK(cap32_run(&g_job) == 1 && g_job.published == 4, "cap32: run OK with sidecar OFF (default)");
+    w2u(g_job.session_dir, sA, (int)sizeof(sA));
+    cap_count(sA, &files, &partials);
+    CHECK(files == 5, "cap32: sidecar OFF -> 5 files (no emmc.txt)");
+    { lstrcpynA(fin, sA, (int)sizeof(fin)); catA(fin, (int)sizeof(fin), "\\capture.txt"); }
+    CHECK(cap_read_file(fin, catbuf, (int)sizeof(catbuf), &cn)
+          && cn >= 15 && memcmp(catbuf + cn - 15, " emmc-002.bin\r\n", 15) == 0,
+          "cap32: sidecar OFF -> catalog ends at last part");
+
+    /* abort-first: reader dies mid-NOR -> run fails, NO marker, temp removed */
+    cap_del_tree(rA); CreateDirectoryA(rA, NULL);
+    cap_prep(rA, &g_job);
+    g_job.emit_sidecar = 1;
+    g_rd_fault_src = (unsigned)CAP32_SRC_NOR;
+    g_rd_fault_after = 3;                             /* 3rd reader call fails */
+    CHECK(cap32_run(&g_job) == 0 && g_job.err[0] != 0, "cap32: reader fault aborts run (D8)");
+    w2u(g_job.session_dir, sA, (int)sizeof(sA));
+    cap_count(sA, &files, &partials);
+    CHECK(files == 0 && partials == 0, "cap32: aborted run leaves no marker/no temp");
+
+    /* abort-first: volume vanishes before 2nd file (NOR published, parts NOT) */
+    cap_del_tree(rA); CreateDirectoryA(rA, NULL);
+    cap_prep(rA, &g_job);
+    g_job.total_sectors = 40960;
+    g_job.emit_sidecar = 1;
+    g_vol_kill_after = 1;                             /* pre-flight ok, before-NOR check fails */
+    CHECK(cap32_run(&g_job) == 0 && g_job.published == 0, "cap32: volume loss aborts run");
+    w2u(g_job.session_dir, sA, (int)sizeof(sA));
+    cap_count(sA, &files, &partials);
+    CHECK(files == 0 && partials == 0, "cap32: volume-loss session visibly incomplete (no capture.txt)");
+
+    /* cancelled before start -> NO session dir at all */
+    cap_del_tree(rA); CreateDirectoryA(rA, NULL);
+    cap_prep(rA, &g_job);
+    g_cancel_after = 0;
+    CHECK(cap32_run(&g_job) == 0 && g_job.session_dir[0] == 0, "cap32: cancel before start = no session dir");
+
+    /* NOR-only subset */
+    cap_del_tree(rA); CreateDirectoryA(rA, NULL);
+    cap_prep(rA, &g_job);
+    g_job.targets = CAP32_T_NOR;
+    CHECK(cap32_run(&g_job) == 1, "cap32: NOR-only run");
+    w2u(g_job.session_dir, sA, (int)sizeof(sA));
+    cap_count(sA, &files, &partials);
+    CHECK(files == 2, "cap32: NOR-only = nor-full.bin + capture.txt");
+
+    /* guard matrix */
+    cap_prep(rA, &g_job);
+    g_job.targets = CAP32_T_NOR; g_job.emit_sidecar = 1;
+    CHECK(cap32_run(&g_job) == 0, "cap32: sidecar-without-eMMC refused");
+    cap_prep(rA, &g_job);
+    g_job.total_sectors = 0;
+    CHECK(cap32_run(&g_job) == 0 && strstr(g_job.err, "geometry") != NULL, "cap32: zero geometry refused");
+    cap_prep(rA, &g_job);
+    g_job.vol_ok = NULL; g_job.vol_id = NULL;
+    CHECK(cap32_run(&g_job) == 0 && strstr(g_job.err, "identity") != NULL, "cap32: volume identity mandatory");
+    cap_del_tree(rA);
+}
+
 int main(void)
 {
     printf("== SensusProbe host harness (spec 9) ==\n");
@@ -710,6 +1127,13 @@ int main(void)
     test_autoladder();
     test_logsieve();
     test_cfg_parser();
+    test_cap32_names();
+    test_cap32_planner();
+    test_cap32_catalog();
+    test_cap32_sidecar();
+    test_cap32_session();
+    test_cap32_pub();
+    test_cap32_run();
     printf(g_fail ? "\n%d FAILURES\n" : "\nALL PASS\n", g_fail);
     return g_fail ? 1 : 0;
 }

@@ -19,7 +19,8 @@ $sources = @(
     "$PSScriptRoot\..\src\report.c",
     "$PSScriptRoot\..\src\packages.c",
     "$PSScriptRoot\..\src\spstate.c",
-    "$PSScriptRoot\..\src\logsieve.c"
+    "$PSScriptRoot\..\src\logsieve.c",
+    "$PSScriptRoot\..\src\cap32.c"
 ) | ForEach-Object { "`"$_`"" }
 $sources = $sources -join " "
 
