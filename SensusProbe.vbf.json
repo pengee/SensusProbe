@@ -2,7 +2,7 @@
   "_comment": "SensusProbe USB package spec (vbf-usb-pack). 'version' is injected by tools/build_vbf.py and MUST be new every build (installer skips equal versions). dest form = the one SensusCapture-SF used: proven to install AND register on a real 3.2 unit.",
   "dest": "HDD4\\z\\..\\..\\HDD3\\Qt\\0x00000082\\app\\",
   "part_number": "32218469",
-  "version": "QZ",
+  "version": "RA",
   "ecu_address": "0x1201",
   "files": [
     {

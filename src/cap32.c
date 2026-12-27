@@ -689,7 +689,10 @@ int cap32_run(Cap32Job *job)
     Cap32Geom g;
     Cap32PosCtx pc;
     unsigned char head[512];
-    unsigned long long head_len = 0, mbr_crc = 0;
+    /* head_len MUST be unsigned long: crc_file() writes the out-param as
+     * unsigned long* (C4133 on the RA rebuild exposed the old ull decl -
+     * a 32-bit store into an 8-byte slot; benign LE+zero-init, now honest) */
+    unsigned long head_len = 0, mbr_crc = 0;
     unsigned long long total_bytes = 0;
     Buf b;
     int nparts = 0, i, step = 0, steps, ok = 0;

@@ -112,18 +112,24 @@ init. Useful when we eventually static-analyze RAMIMAGE modules (which QR's
 probe30 cross-check will have confirmed).
 
 ## 3. Discrepancies / open questions
-1. **4-sector ceiling**: not yet measured on our unit's DSK0; QR rev2's
-   ladder makes capture success independent of the answer, and the report
-   will show which path was used (fast path vs per-sector: inferable from
-   `ce_*_bad` presence + blob CRCs). QZ settles it on the next trip: the
-   capture SG lane now logs tier hit-counts (`tiers 4s=.. 1s=..`).
+1. **4-sector ceiling**: **SETTLED (QZ field, 2026-12-27): no ceiling on our
+   DSK0.** Full-run tier counts `tiers 4s=3354622 1s=6` — the 4-sector path
+   served 3.35M chunks (the entire device except the protect zone); per-sector
+   recovery fired only at the zone's window edges (6 sectors rescued), and
+   their claimed 4-sector fast path matches our experience. A 256 KiB ladder
+   would buy nothing here.
 2. Whether their bad-sector zone includes LBA 0 (see §2c).
    **CONFIRMED OURS (QY field, 2026-12-27):** zone starts ABOVE 0 - the
    first two capture attempts zero-filled exactly 1017 sectors then died at
    a fully-unreadable 256 KiB window (= 505 partial + 512 window, so zone
-   start LBA % 512 == 7; LBA 0..6 readable). QZ applies their adopted
-   §4 policy for real: zero-fill-AND-CONTINUE with a liveness probe past
-   the window; the run no longer aborts inside the zone.
+   start LBA % 512 == 7; LBA 0..6 readable). QZ applied their adopted
+   §4 policy for real and the zone is now MEASURED ON OUR UNIT: the completed
+   run zero-filled `16386` sectors with `first bad LBA=0x00000007
+   err=0x00000009` — byte-for-byte their §2c zone size (16386) and start
+   signature (LBA %512 == 7). Accounting closes: 4098 failed 4-sector
+   windows x4 = 16392 = 6 recovered-via-1s + 16386 zero-filled; liveness
+   probes past the window answered alive every time, zero aborts, capture
+   completed with the full closed set. Their zone claim: fully reproduced.
 3. Their `disk_open` uses `CreateFileW("DSK0:")` (no storeapi at all). We
    have proven `OpenStore` + ioctl on 3.2 (QM, DSK1_). Both paths presumably
    reach the same driver; for M2 prefer **our proven path** (OpenStore),
