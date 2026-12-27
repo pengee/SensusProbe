@@ -104,7 +104,7 @@ cfg `cap=auto` (no wait) / `cap=off` (hide). Capture never auto-starts.
 | M1 inventory | done — gate checklist completed both columns (handoff doc) |
 | M1.5 collector | superseded by `forensics.c` cfggrab (consented, capped, sieved) |
 | M2 constants hand-off | **content-complete** `docs/handoff_32_constants.md` (publishing = operator decision) |
-| M3 selective capture | engine + picker **implemented, host-verified**; field test = next explicit decision (recommended first trip: NOR-only, validate folder PC-side) |
+| M3 selective capture | **field-tested QY, hardened in QZ** (QZ not packed/flashed yet). QY proved the NOR lane end-to-end (device-sized `nor-full.bin` x2; journal-only drift between runs) and pinned the eMMC abort to the vendor read-protect zone near LBA 0 (deterministic 1017 zero-filled sectors; zone start LBA % 512 == 7). QZ payload (harness ALL PASS): per-part device base (silent LBA-0-clone showstopper + distinct-CRC lock), liveness-probe zero-fill-CONTINUE (1 GiB trust bound), first-bad-LBA/err/tier telemetry + per-file done lines, picker all-visible / no arrows / availability-gated, cfg-free keys harvest at picker START. Next trip: NOR-only validate PC-side, then full eMMC (budget 15-40 min per community 4-sector precedent). |
 | Backlog candidates | **nk.bin extraction chain** (post first eMMC-target run): add `--unpack` to `swdl_frame_validate.py` — full-slot `sum32` validation (settles open q #1), LZ4-decode, write decoded `nk` from current A/B banks of RAMIMAGE/RAMIMAGE2 (+ SWDL/SWDL2 updater kernels); drf1 dump AFTER key-walk (or twice) for 40/40 freshness; loader-as-datafile driver-image reads (N4/E4 class); per-session log filenames; cross-process device.exe images (new consent class); PC-side restore drill. ~~26 keys' logical sizes~~ settled 2026-12-27: no size field exists on media — registry-side value, offline bounds documented in `analysis_backup_keys_format` |
 
 ## 7. Open questions (forward-looking)
@@ -116,11 +116,17 @@ cfg `cap=auto` (no wait) / `cap=off` (hide). Capture never auto-starts.
    PC path?); do NAVI/SHCORE/APPIMAGE regions share slot framing?
 4. NOR table trivia: `+0x72 "TP"` / `+0x74 0xCCCEE705`, 29 skeleton areas,
    `GetAreaManager(64)` on-car.
-5. Field confirmation: tile touch delivery + bottom-align remap (`INPUT` logs),
-   sustained DRF1 read timing, hours-scale eMMC dump (first-run plan in
+5. Field confirmation: tile touch delivery + bottom-align remap (`INPUT` logs)
+   — **confirmed by QY** (remap exact, row taps toggle, START reliable; the
+   scroll arrows were silent dead taps, deleted in QZ). Remaining: sustained
+   DRF1 read timing, hours-scale eMMC dump (first-run plan in
    `docs/m3_ui_design_20261226.md`).
 
 ## Changelog
+* **v1.4** (2026-12-27) — QY field result + QZ hardening set (A part-base,
+  B zero-fill-continue, C telemetry, D picker; see VERSIONS QY row). cfg
+  demoted to expert/diagnostic keys: picker START alone drives the full
+  consented field flow.
 * **v1.3** (2026-12-27) — as-built rewrite; planning-era appendices retired into
   the hand-off doc; M2 closed; M3 (picker + cap32 + SG capture lane, device-sized
   `nor-full.bin`) recorded; forward backlog consolidated.

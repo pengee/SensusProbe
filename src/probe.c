@@ -89,8 +89,19 @@ void ui_on_tap(int x, int y)
     if (st == SP_ST_TARGETS) {
         switch (hit) {
         case SPUI_H_ROW: {
-            int m = (int)g_picker_mask, nm = spui_toggle(m, row);
-            char msg[48], nb[12];
+            int m, nm;
+            char msg[64], nb[12];
+            /* QZ: rows the scan cannot serve stay UNCHECKED and untappable
+             * (fail-visible doctrine; the QY run proved a bare tap could
+             * check the 'Backup keys none (cfg nor=1)' row). */
+            if (!(g_avail_mask & SP_ROW_B(row))) {
+                lstrcpynA(msg, "picker: row ", (int)sizeof(msg));
+                u32s((unsigned)(row + 1), nb); catA(msg, (int)sizeof(msg), nb);
+                catA(msg, (int)sizeof(msg), " unavailable - ignored");
+                log_msg(msg);
+                break;
+            }
+            m = (int)g_picker_mask; nm = spui_toggle(m, row);
             InterlockedExchange(&g_picker_mask, nm);
             lstrcpynA(msg, "picker: row ", (int)sizeof(msg));
             u32s((unsigned)(row + 1), nb); catA(msg, (int)sizeof(msg), nb);
@@ -98,12 +109,6 @@ void ui_on_tap(int x, int y)
             log_msg(msg);
             break;
         }
-        case SPUI_H_UP:
-            InterlockedExchange(&g_picker_scroll, spui_scroll_clamp((int)g_picker_scroll - 1, SPUI_ROWS));
-            break;
-        case SPUI_H_DOWN:
-            InterlockedExchange(&g_picker_scroll, spui_scroll_clamp((int)g_picker_scroll + 1, SPUI_ROWS));
-            break;
         case SPUI_H_START:
             InterlockedExchange(&g_start_req, 1);
             log_msg("picker: START requested");
@@ -113,6 +118,9 @@ void ui_on_tap(int x, int y)
             log_msg("picker: CANCEL requested (no capture)");
             break;
         default:
+            /* QZ: silent dead-zone taps looked like selections in the field;
+             * every ignored tap now leaves evidence next to its INPUT line. */
+            log_msg("picker: tap ignored (no control)");
             break;
         }
     } else if (st == SP_ST_CAPTURE && hit == SPUI_H_CANCEL) {
@@ -134,30 +142,40 @@ static void fmt_hsize(LONGLONG b, char *out, int n)
     buf_free(&t);
 }
 
+/* harvested backup-key blob bytes (nor.c lane B) - the KEYS row's state */
+static LONGLONG picker_keys_bytes(void)
+{
+    int i;
+    LONGLONG kb = 0;
+    for (i = 0; i < g_file_count; i++)
+        if (strncmp(g_files[i].name, "nor_bak", 7) == 0) kb += (LONGLONG)g_files[i].bytes;
+    return kb;
+}
+
 /* Build the 5-row list from LIVE scan results (m3 amendment v1) and set the
  * default mask. Rows that cannot be served are visibly UNCHECKED with the
- * reason in-line (fail-visible; never silently deliverable). */
+ * reason in-line (fail-visible; never silently deliverable).
+ * QZ: cfg nor=1 is NO LONGER the keys gate - a checked KEYS row at START IS
+ * the consent (the walk runs on demand then, see the START handler); the row
+ * is always available. cfg nor=1 still harvests earlier, inside the census,
+ * so the inventory itself carries the nor.* section. */
 static void build_picker_rows(void)
 {
     unsigned long secs = 0, bps = 0;
     int have = sp_dsk0_geometry(&secs, &bps);
     unsigned long long emmc_bytes = (have && bps) ? (unsigned long long)secs * (unsigned long long)bps : 0;
     unsigned long long tail_bytes = 0;
-    LONGLONG keys = 0, fore = 0;
+    LONGLONG keys = picker_keys_bytes(), fore = 0;
     int i, mask;
     char sz[24];
 
     if (have) (void)spui_tail_range(secs, bps ? bps : 512, NULL, &tail_bytes);
-    for (i = 0; i < g_file_count; i++) {
-        const char *nm = g_files[i].name;
-        if (strncmp(nm, "nor_bak", 7) == 0) keys += (LONGLONG)g_files[i].bytes;
-        else if (strncmp(nm, "sys_", 4) == 0) fore += (LONGLONG)g_files[i].bytes;
-    }
+    for (i = 0; i < g_file_count; i++)
+        if (strncmp(g_files[i].name, "sys_", 4) == 0) fore += (LONGLONG)g_files[i].bytes;
 
     mask = SP_ROW_B(SP_ROW_NOR) | SP_ROW_B(SP_ROW_EMMC) | SP_ROW_B(SP_ROW_TAIL)
          | SP_ROW_B(SP_ROW_KEYS) | SP_ROW_B(SP_ROW_FORE);
     if (!have || bps != 512) mask &= ~(SP_ROW_B(SP_ROW_EMMC) | SP_ROW_B(SP_ROW_TAIL));
-    if (keys == 0) mask &= ~SP_ROW_B(SP_ROW_KEYS);
     if (fore == 0) mask &= ~SP_ROW_B(SP_ROW_FORE);
     g_avail_mask = mask;
     memset(g_row_bytes, 0, sizeof(g_row_bytes));
@@ -194,7 +212,7 @@ static void build_picker_rows(void)
         catA(g_row_text[SP_ROW_KEYS], SPUI_TEXTW, sz);
         catA(g_row_text[SP_ROW_KEYS], SPUI_TEXTW, "->sensusprobe dir");
     } else {
-        lstrcpynA(g_row_text[SP_ROW_KEYS], "Backup keys none (cfg nor=1)", SPUI_TEXTW);
+        lstrcpynA(g_row_text[SP_ROW_KEYS], "Backup keys (walks @START)", SPUI_TEXTW);
     }
     if (fore) {
         fmt_hsize(fore, sz, (int)sizeof(sz));
@@ -474,6 +492,20 @@ DWORD WINAPI probe_thread(LPVOID arg)
                 }
             }
             if (mask) {
+                /* QZ: the KEYS row + START tap IS the consent (bare-stick
+                 * flow, no cfg): if the census walk never ran (cfg nor
+                 * absent), harvest now - same lanes, same store-less
+                 * NorStep pending marker, same budget - BEFORE the report
+                 * finalizes, so the nor.* inventory section and the blobs
+                 * ride this export exactly like a cfg nor=1 census walk. */
+                if ((mask & SP_ROW_B(SP_ROW_KEYS)) && picker_keys_bytes() == 0) {
+                    ui_status("harvesting backup keys (picker consent)...");
+                    log_msg("nor: on-demand walk (picker KEYS consent)");
+                    __try {
+                        step_nor_run();
+                    }
+                    __except (log_msg("NOR WALK EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
+                }
                 ui_status("writing report...");
                 log_msg("probe: report write (START)");
                 __try {

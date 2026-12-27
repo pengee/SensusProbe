@@ -117,13 +117,19 @@ void ui_snapshot(char *status, int cstat, char *result, int cres,
  * Geometry is on the 768x1024 surface, y measured FROM THE TILE TOP (the tile
  * rect origin varies with the HMI variant; main.cpp supplies it). Source:
  * docs/m3_ui_design_20261226.md + binding 2026-12-26 amendments. */
+/* QZ AMENDMENT (field-driven, capture sensusprobe-QY): with 5 rows the 4-row
+ * scroll window made row 5 invisible and left the ^/v arrows as silent dead
+ * taps (5 logged taps on DOWN, zero state change). The window now shows ALL
+ * rows (list raised, arrows gone): buttons end 506+72=578, inside BOTH tile
+ * heights (newHmi 590 / oldHmi 587). scroll_clamp stays (pure, tested) and
+ * is a constant 0 while VISIBLE >= ROWS. */
 #define SPUI_ROWS      5
-#define SPUI_VISIBLE   4                              /* rows in the scroll window */
-#define SPUI_ROW_H     54                             /* row pitch, px             */
-#define SPUI_LIST_TOP  236                            /* first row top, from tile top */
+#define SPUI_VISIBLE   SPUI_ROWS                      /* all rows visible      */
+#define SPUI_ROW_H     54                             /* row pitch, px         */
+#define SPUI_LIST_TOP  224                            /* first row top, from tile top */
 #define SPUI_BTN_Y     (SPUI_LIST_TOP + SPUI_VISIBLE * SPUI_ROW_H + 12)
 #define SPUI_BTN_H     72
-#define SPUI_TEXTW     96                             /* paint row text width      */
+#define SPUI_TEXTW     96                             /* paint row text width  */
 #define SPUI_HIT_X0    24
 #define SPUI_HIT_X1    744
 
@@ -136,18 +142,14 @@ void ui_snapshot(char *status, int cstat, char *result, int cres,
 #define SP_ROW_B(i)    (1 << (i))
 #define SP_ROW_RAWMASK (SP_ROW_B(SP_ROW_NOR) | SP_ROW_B(SP_ROW_EMMC) | SP_ROW_B(SP_ROW_TAIL))
 
-/* spui_hit() results */
+/* spui_hit() results (QZ: UP/DOWN scroll codes deleted with the arrows) */
 #define SPUI_H_NONE    0
 #define SPUI_H_ROW     1
-#define SPUI_H_UP      2
-#define SPUI_H_DOWN    3
 #define SPUI_H_START   4
 #define SPUI_H_CANCEL  5
-/* button rects (x ranges, y = SPUI_BTN_Y..+SPUI_BTN_H): paint + hit share these */
-#define SPUI_B_UP_X0   24
-#define SPUI_B_UP_X1   96
-#define SPUI_B_DN_X0   104
-#define SPUI_B_DN_X1   176
+/* button rects (x ranges, y = SPUI_BTN_Y..+SPUI_BTN_H): paint + hit share
+ * these. START/CANCEL keep their proven positions on purpose: widening them
+ * into the dead arrows' space would make an accidental side-tap START. */
 #define SPUI_B_ST_X0   192
 #define SPUI_B_ST_X1   472
 #define SPUI_B_CA_X0   488
@@ -200,8 +202,6 @@ static int spui_hit(int x, int y, int scroll, int tile_top, int *row_out)
         return SPUI_H_ROW;
     }
     if (sy >= SPUI_BTN_Y && sy < SPUI_BTN_Y + SPUI_BTN_H) {
-        if (x >= SPUI_B_UP_X0 && x <= SPUI_B_UP_X1) return SPUI_H_UP;
-        if (x >= SPUI_B_DN_X0 && x <= SPUI_B_DN_X1) return SPUI_H_DOWN;
         if (x >= SPUI_B_ST_X0 && x <= SPUI_B_ST_X1) return SPUI_H_START;
         if (x >= SPUI_B_CA_X0 && x <= SPUI_B_CA_X1) return SPUI_H_CANCEL;
     }
@@ -344,7 +344,9 @@ void sp_cfg_load(void);                /* store.c: idempotent stick-cfg parse */
 int  sp_cfg_grab_ids(void);            /* cfg grab_ids=1 */
 const char *sp_cfg_grab_spec(void);    /* cfg grab=PATH[,PATH...] */
 void step_flash(void);
-void step_nor(void);                 /* nor.c: QT NOR lanes (cfg nor=1) */
+void step_nor(void);                 /* nor.c: census NOR lanes (cfg nor=1) */
+void step_nor_run(void);             /* nor.c: the lanes themselves (caller holds
+                                      * consent: cfg nor=1 OR picker KEYS+START) */
 int  sp_cfg_nor(void);               /* cfg nor=1 */
 void sp_state_nor_begin(void);       /* store.c: pending "NorStep" (ring-blame
                                       * exempt) + state flush; nor.c entry */
@@ -358,6 +360,8 @@ void sp_sg_close(HANDLE h);
 int  sp_sg_read_range(void *ctx, int src, unsigned long long abs_byte,
                       void *dst, unsigned long n); /* Cap32ReadFn contract, eMMC src */
 unsigned long sp_sg_bad_count(void); /* zero-filled sectors since open        */
+void sp_sg_stats(unsigned long long *first_bad, DWORD *first_err,
+                 unsigned long *ok4, unsigned long *ok1); /* QZ C telemetry    */
 void sp_state_cap_begin(void);       /* pending "Cap32" (store-less) + flush  */
 void sp_state_cap_end(void);         /* back to pending "export" on clean exit */
 void step_registry(void);

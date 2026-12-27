@@ -10,6 +10,10 @@
  *     marker). eMMC reads go through sp_sg_read_range - the SG_REQ pump,
  *     the ONE sanctioned raw read on a store handle (README handle-type ban;
  *     ReadFile/SetFilePointer here would be the QI/QK DISMOUNT reboot bug).
+ *     Unreadable sectors (the vendor read-protect zone near LBA 0, proven by
+ *     the community's full dump) are ZERO-FILLED and COUNTED, not fatal -
+ *     capture.txt certifies the container, the log line certifies the holes
+ *     (QZ doctrine; abort only on an unresponsive device or >1 GiB zeroed).
  *     NOR reads go through cap32_drf1_* (proven device-manager lane, same
  *     class nor.c walks with consent).
  *  3. TAIL-only (row 3 alone): NO cap32, NO capture.txt - a sensusprobe-
@@ -536,10 +540,30 @@ int sp_capture_run(int mask)
 
         {   unsigned long bad = sp_sg_bad_count();
             if (bad) {
-                char m[96], nb[12];
+                char m[160], nb[24];
+                unsigned long long fb = ~0ull;
+                DWORD fe = 0;
+                unsigned long n4 = 0, n1 = 0;
+                sp_sg_stats(&fb, &fe, &n4, &n1);
                 lstrcpynA(m, "capture: eMMC zero-filled ", (int)sizeof(m));
                 u32s(bad, nb);                 catA(m, (int)sizeof(m), nb);
                 catA(m, (int)sizeof(m), " unreadable sectors (see docs/analysis_thirdparty_emmc_dump)");
+                if (fb != ~0ull) {
+                    static const char hx[] = "0123456789ABCDEF";
+                    int i;
+                    catA(m, (int)sizeof(m), ", first bad LBA=0x");
+                    for (i = 7; i >= 0; i--) { char d[2];
+                        d[0] = hx[((unsigned)(fb & 0xFFFFFFFFull) >> (i * 4)) & 0xF]; d[1] = 0;
+                        catA(m, (int)sizeof(m), d); }
+                    catA(m, (int)sizeof(m), " err=0x");
+                    for (i = 7; i >= 0; i--) { char d[2];
+                        d[0] = hx[(fe >> (i * 4)) & 0xF]; d[1] = 0;
+                        catA(m, (int)sizeof(m), d); }
+                }
+                catA(m, (int)sizeof(m), ", tiers 4s=");
+                u32s(n4, nb);                  catA(m, (int)sizeof(m), nb);
+                catA(m, (int)sizeof(m), " 1s=");
+                u32s(n1, nb);                  catA(m, (int)sizeof(m), nb);
                 log_msg(m);
             }
         }

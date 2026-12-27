@@ -150,6 +150,19 @@ static LONGLONG  g_dsk0_sectors;
 static DWORD     g_dsk0_bps;
 /* capture SG lane: zero-filled sectors since sp_sg_open (reported fail-visible) */
 static unsigned long g_sg_bad;
+/* QZ C telemetry (all reset by sp_sg_open): first fully-failed LBA + the last
+ * error that produced it, and which ladder tier answered. The community dump
+ * (docs/analysis_thirdparty_emmc_dump_20261226.md sec 2c/3.1) says this device
+ * HAS a ~8 MiB read-protect zone near the start AND that the 4-sector ceiling
+ * was never measured on our unit - the QY run proved the zone exists here
+ * (1017 zero-filled sectors, deterministic) and could say nothing else. */
+static unsigned long long g_sg_first_bad;          /* ~0ull = no failure yet */
+static unsigned long long g_sg_last_good;          /* last sector that answered, ANY call (~0ull = never) */
+static DWORD          g_sg_first_err;
+static unsigned long  g_sg_ok4, g_sg_ok1;          /* 4-sector / single hits  */
+#define SG_PROBE_SECTORS_MAX  (1u << 21)           /* 1 GiB zero-filled = beyond
+                                                    * trust (zone class ~8 MiB;
+                                                    * wider than this aborts) */
 
 /* level-0 metadata decides it: returns report-string reason to not escalate, or 0 */
 static const char *auto_guard_reason(unsigned __int64 sectors, DWORD bps,
@@ -838,9 +851,17 @@ static int sg_read_ladder(HANDLE hStore, DWORD start_sec, DWORD nsec,
  * this handle - IOCTL_DISK_READ only (see file header). Ladder mirrors the
  * field-proven full-dump reader (docs/analysis_thirdparty_emmc_dump): whole
  * request -> 4-sector chunks (the measured DSK0 ceiling) -> single sectors
- * with retries -> zero-fill + count. cap32 treats a range as immutable once
- * CRCed, so zero-fill is counted and reported, and a fully unreadable range
- * returns 0 (run aborts) - a dead device can never masquerade as data. */
+ * with retries -> zero-fill + count.
+ * QZ policy change (field-driven, capture sensusprobe-QY): the 3.2 eMMC
+ * carries a vendor read-protect zone near LBA 0 - the third-party full dump
+ * (§2c) zero-filled ~16386 sectors there and SHIPPED, while our QY run died
+ * at the first fully-unreadable 256 KiB window (1017 sectors, deterministic
+ * across two runs: 505 + 512, zone start LBA % 512 == 7). So an all-bad
+ * window is NO LONGER fatal by itself: we probe one sector just past the
+ * window and the last-known-good LBA; if EITHER answers, the device is alive,
+ * the window is a protected region -> zero-fill, count, continue. A run only
+ * aborts when the device answers NEITHER probe (genuinely dead - it can still
+ * never masquerade as data) or the zero-filled total passes 1 GiB. */
 HANDLE sp_sg_open(const char *norm)
 {
     static const char *const fns[] = { "FindFirstStore", "FindNextStore",
@@ -856,6 +877,10 @@ HANDLE sp_sg_open(const char *norm)
     char want[SP_NAME];
 
     g_sg_bad = 0;
+    g_sg_first_bad = ~0ull;
+    g_sg_last_good = ~0ull;
+    g_sg_first_err = 0;
+    g_sg_ok4 = 0; g_sg_ok1 = 0;
     sp_norm_name(norm ? norm : "DSK0", want, (int)sizeof(want));
     if (g_have_state && sp_learned_hit(&g_st, want)) {
         /* a store the crash-ladder learned-skipped stays closed even for a
@@ -921,34 +946,79 @@ int sp_sg_read_range(void *ctx, int src, unsigned long long abs_byte,
         if (left <= 16)
             for (t = 0; t < 2 && !ok; t++)
                 ok = sg_read(h, (DWORD)sec, (DWORD)left, buf, &err);
-        if (ok) return 1;
+        if (ok) { g_sg_ok4++; return 1; }
     }
-    while (left) {
-        DWORD take = left > 4 ? 4 : (DWORD)left;
-        int t, ok = 0;
-        for (t = 0; t < 2 && !ok; t++)
-            ok = sg_read(h, (DWORD)sec, take, buf, &err);
-        if (!ok) {
-            DWORD s;
-            for (s = 0; s < take; s++) {
-                int k, ok1 = 0;
-                for (k = 0; k < 3 && !ok1; k++)
-                    ok1 = sg_read(h, (DWORD)(sec + s), 1, buf + (size_t)s * 512u, &err);
-                if (!ok1) {
-                    memset(buf + (size_t)s * 512u, 0, 512);
-                    bad_here++;
+    {   unsigned char probe[512];                  /* liveness probes use the
+                                                    * lane-wide g_sg_last_good */
+        while (left) {
+            DWORD take = left > 4 ? 4 : (DWORD)left;
+            int t, ok = 0;
+            unsigned long win_bad = 0;
+            for (t = 0; t < 2 && !ok; t++)
+                ok = sg_read(h, (DWORD)sec, take, buf, &err);
+            if (ok) {
+                g_sg_ok4++;
+                g_sg_last_good = sec;
+            } else {
+                DWORD s;
+                for (s = 0; s < take; s++) {
+                    int k, ok1 = 0;
+                    for (k = 0; k < 3 && !ok1; k++)
+                        ok1 = sg_read(h, (DWORD)(sec + s), 1, buf + (size_t)s * 512u, &err);
+                    if (ok1) {
+                        g_sg_ok1++;
+                        g_sg_last_good = sec + s;
+                    } else {
+                        memset(buf + (size_t)s * 512u, 0, 512);
+                        if (g_sg_first_bad == ~0ull) {
+                            g_sg_first_bad = sec + s;   /* telemetry: WHERE it started */
+                            g_sg_first_err = err;
+                        }
+                        win_bad++;
+                    }
+                }
+                bad_here += win_bad;
+                if (win_bad == take) {
+                    /* Whole window unreadable. QZ: that is this device's KNOWN
+                     * read-protect signature, not proof of death - probe past
+                     * the window, then the last known-good LBA. Neither
+                     * answering IS death (or a handle the driver stopped
+                     * serving) -> abort: a dead device still can never
+                     * masquerade as data. */
+                    int alive = 0;
+                    SetLastError(0);
+                    if (sg_read(h, (DWORD)(sec + take), 1, probe, &err)) alive = 1;
+                    else if (g_sg_last_good != ~0ull
+                             && sg_read(h, (DWORD)g_sg_last_good, 1, probe, &err)) alive = 1;
+                    if (!alive) { g_sg_bad += bad_here; return 0; }
+                    /* alive: protected region -> zero-filled window ships, continue */
+                }
+                if (g_sg_bad + bad_here > SG_PROBE_SECTORS_MAX) {
+                    g_sg_bad += bad_here;          /* bounded: >1 GiB zero-fill */
+                    return 0;
                 }
             }
+            sec  += take;
+            buf  += (size_t)take * 512u;
+            left -= take;
         }
-        sec  += take;
-        buf  += (size_t)take * 512u;
-        left -= take;
     }
     g_sg_bad += bad_here;
-    return bad_here < n / 512u;      /* all-zero range = dead device -> abort */
+    return 1;                            /* holes are zero-filled, counted and
+                                          * reported; the blob still ships */
 }
 
 unsigned long sp_sg_bad_count(void) { return g_sg_bad; }
+
+/* QZ C: one-call telemetry dump for the capture lane log line. */
+void sp_sg_stats(unsigned long long *first_bad, DWORD *first_err,
+                 unsigned long *ok4, unsigned long *ok1)
+{
+    if (first_bad) *first_bad = g_sg_first_bad;
+    if (first_err) *first_err = g_sg_first_err;
+    if (ok4) *ok4 = g_sg_ok4;
+    if (ok1) *ok1 = g_sg_ok1;
+}
 
 static unsigned ld32le(const unsigned char *p)
 {

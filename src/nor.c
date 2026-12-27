@@ -537,16 +537,21 @@ static void open_record(LPCWSTR dev, const char *tag)
 
 /* ---------------- step ---------------- */
 
-void step_nor(void)
+/* Consented run of the lanes. TWO consent doors share it (QZ): cfg nor=1
+ * (census-time, inventory carries the nor.* section) and a checked KEYS row
+ * at picker START (probe.c harvests on demand right before finalizing, so a
+ * bare stick is enough for the full field flow). Either door covers the same
+ * three lanes; the NorStep pending marker treats a death here as consented
+ * risk in BOTH cases. */
+void step_nor_run(void)
 {
-    if (!sp_cfg_nor()) { log_msg("nor: disabled (cfg nor absent)"); return; }
     log_msg("nor: lanes start (consent gate open)");
     /* QU review (H): this is the riskiest code in the build (first in-process
      * vendor-DLL calls). Shadow the sections so a kernel-level death keeps
      * the run's data, and move the ladder's pending marker to the store-less
-     * "NorStep": a death here is CONSENTED (cfg nor=1) - it must count as a
-     * death but must never ring-blame innocent census stores into learned
-     * skip, which would silence the rd= goal path until reset=1. */
+     * "NorStep": a death here is CONSENTED - it must count as a death but
+     * must never ring-blame innocent census stores into learned skip, which
+     * would silence the rd= goal path until reset=1. */
     sp_state_nor_begin();
     rep_shadow(1);
     rep_section("nor");
@@ -560,4 +565,10 @@ void step_nor(void)
     rep_shadow(0);
     sp_state_nor_end();
     log_msg("nor: lanes done");
+}
+
+void step_nor(void)
+{
+    if (!sp_cfg_nor()) { log_msg("nor: disabled (cfg nor absent)"); return; }
+    step_nor_run();
 }

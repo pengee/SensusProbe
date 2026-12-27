@@ -738,11 +738,13 @@ static void test_ui_model(void)
     int row = -9, hit;
     unsigned long long sb = 0, nb = 0;
 
-    /* ---- tap grid: rows ---- */
+    /* ---- tap grid: rows (QZ: all SPUI_ROWS visible, no scroll window) ---- */
+    CHECK(SPUI_VISIBLE >= SPUI_ROWS, "ui: every row visible - scroll is retired (QY dead-arrow finding)");
+    CHECK(SPUI_BTN_Y + SPUI_BTN_H <= 587, "ui: buttons fit the SMALLER tile variant (587px)");
     hit = spui_hit(400, TT + SPUI_LIST_TOP + 20, 0, TT, &row);
     CHECK(hit == SPUI_H_ROW && row == 0, "ui: tap first row -> row 0");
-    hit = spui_hit(400, TT + SPUI_LIST_TOP + 3 * SPUI_ROW_H + 50, 0, TT, &row);
-    CHECK(hit == SPUI_H_ROW && row == 3, "ui: tap last visible row -> row 3");
+    hit = spui_hit(400, TT + SPUI_LIST_TOP + (SPUI_ROWS - 1) * SPUI_ROW_H + 20, 0, TT, &row);
+    CHECK(hit == SPUI_H_ROW && row == SPUI_ROWS - 1, "ui: tap last row -> row 4");
     hit = spui_hit(400, TT + SPUI_LIST_TOP - 1, 0, TT, &row);
     CHECK(hit == SPUI_H_NONE && row == -1, "ui: tap above list -> NONE");
     hit = spui_hit(400, TT + SPUI_LIST_TOP + SPUI_VISIBLE * SPUI_ROW_H, 0, TT, &row);
@@ -752,20 +754,18 @@ static void test_ui_model(void)
     hit = spui_hit(760, TT + SPUI_LIST_TOP + 20, 0, TT, &row);
     CHECK(hit == SPUI_H_NONE, "ui: tap right margin -> NONE");
 
-    /* ---- tap grid: scroll window + clamp ---- */
+    /* ---- tap grid: scroll clamp (retired to constant 0, math kept pure) ---- */
     CHECK(spui_scroll_clamp(0, SPUI_ROWS) == 0
-          && spui_scroll_clamp(1, SPUI_ROWS) == 1
-          && spui_scroll_clamp(9, SPUI_ROWS) == 1
+          && spui_scroll_clamp(1, SPUI_ROWS) == 0
+          && spui_scroll_clamp(9, SPUI_ROWS) == 0
           && spui_scroll_clamp(-3, SPUI_ROWS) == 0,
-          "ui: scroll clamp (5 rows, 4 visible)");
-    hit = spui_hit(400, TT + SPUI_LIST_TOP + 20, 5, TT, &row);   /* clamp 5->1 */
-    CHECK(hit == SPUI_H_ROW && row == 1, "ui: tap with scroll clamped -> row 1");
-    hit = spui_hit(400, TT + SPUI_LIST_TOP + 3 * SPUI_ROW_H + 20, 1, TT, &row);
-    CHECK(hit == SPUI_H_ROW && row == 4, "ui: scrolled view reveals row 4");
+          "ui: scroll clamps to 0 (all rows visible)");
+    hit = spui_hit(400, TT + SPUI_LIST_TOP + 20, 5, TT, &row);   /* param ignored */
+    CHECK(hit == SPUI_H_ROW && row == 0, "ui: scroll param cannot shift rows anymore");
 
-    /* ---- tap grid: button row ---- */
-    CHECK(spui_hit(60,  TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_UP, "ui: UP button");
-    CHECK(spui_hit(140, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_DOWN, "ui: DOWN button");
+    /* ---- tap grid: button row (QZ: arrows deleted; their band stays dead) ---- */
+    CHECK(spui_hit(60,  TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_NONE, "ui: old-UP zone now dead");
+    CHECK(spui_hit(140, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_NONE, "ui: old-DOWN zone now dead");
     CHECK(spui_hit(300, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_START, "ui: START button");
     CHECK(spui_hit(600, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_CANCEL, "ui: CANCEL button");
     CHECK(spui_hit(100, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_NONE, "ui: gap between buttons -> NONE");
@@ -882,20 +882,69 @@ static SYSTEMTIME g_cap_st;
 static WCHAR     g_cap_wroot[MAX_PATH];
 static Cap32Job  g_job;
 
-/* deterministic synthetic source; fault injection: fail on reader call #k of `src` */
+/* deterministic synthetic source; fault injection: fail on reader call #k of `src`.
+ * QZ: position pattern is byte-FOLDED (x + x>>8 + x>>16 + x>>24). The old
+ * (x*131) had period 256, so every whole-MiB-aligned window produced byte-
+ * identical content - which is exactly why the LBA-0 part bug stayed invisible. */
+static void cap_pat(unsigned char *d, unsigned long long off, unsigned long n, int src)
+{
+    unsigned long i;
+    for (i = 0; i < n; i++) {
+        unsigned long long x = off + i;
+        d[i] = (unsigned char)(x + (x >> 8) + (x >> 16) + (x >> 24) + (unsigned)src * 7u + 3u);
+    }
+}
 static unsigned g_rd_fault_src = 0xFFFFFFFF;
 static int g_rd_fault_after = -1, g_rd_calls;
 static int cap_reader(void *ctx, int src, unsigned long long off, void *dst, unsigned long n)
 {
-    unsigned char *d = (unsigned char *)dst;
-    unsigned long i;
     (void)ctx;
     g_rd_calls++;
     if ((unsigned)src == g_rd_fault_src && g_rd_calls >= g_rd_fault_after) return 0;
-    for (i = 0; i < n; i++)
-        d[i] = (unsigned char)((off + i) * 131u + (unsigned)src * 7u + 3u);
+    cap_pat((unsigned char *)dst, off, n, src);
     return 1;
 }
+/* QZ locks: re-read published files host-side. cap_pat is position-folding,
+ * so distinct content per device range is directly provable. */
+static int host_crc(const char *dirA, const char *leaf,
+                    unsigned long *crc_out, unsigned long long *sz_out)
+{
+    char path[3 * MAX_PATH];
+    static BYTE rb[65536];
+    HANDLE h;
+    DWORD rd;
+    unsigned long crc = 0;
+    unsigned long long sz = 0;
+    lstrcpynA(path, dirA, (int)sizeof(path));
+    catA(path, (int)sizeof(path), "\\");
+    catA(path, (int)sizeof(path), leaf);
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    while (ReadFile(h, rb, (DWORD)sizeof(rb), &rd, NULL) && rd) {
+        crc = crc32_update(crc, rb, rd);
+        sz += rd;
+    }
+    CloseHandle(h);
+    if (crc_out) *crc_out = crc;
+    if (sz_out) *sz_out = sz;
+    return 1;
+}
+static int host_head(const char *dirA, const char *leaf, void *dst, unsigned long n)
+{
+    char path[3 * MAX_PATH];
+    HANDLE h;
+    DWORD rd = 0;
+    int ok;
+    lstrcpynA(path, dirA, (int)sizeof(path));
+    catA(path, (int)sizeof(path), "\\");
+    catA(path, (int)sizeof(path), leaf);
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    ok = ReadFile(h, dst, n, &rd, NULL) && rd == n;
+    CloseHandle(h);
+    return ok;
+}
+
 static int g_vol_calls, g_vol_kill_after = -1;
 static int cap_vol_ok(void *ctx) { (void)ctx; return g_vol_kill_after >= 0 && ++g_vol_calls > g_vol_kill_after ? 0 : 1; }
 static int g_cancel_calls, g_cancel_after = -1;
@@ -1196,6 +1245,21 @@ static void test_cap32_pub(void)
     CHECK(!cap32_pub_mem(wdir, "emmc.txt", NULL, 0), "cap32: empty publish rejected");
     CHECK(!cap32_space_ok(wdir, 1ull << 60), "cap32: absurd space demand refused");
     CHECK(cap32_space_ok(wdir, 1024), "cap32: tiny space demand passes");
+
+    /* QZ A lock: base IS device-absolute - the reader must be called at
+     * base+off (the QY-review bug published every part from LBA 0). */
+    {
+        unsigned long brc = 0, hlen = 0;
+        unsigned char head[512], want[512];
+        CHECK(cap32_pub_stream(wdir, "emmc-001.bin", cap_reader, CAP32_SRC_EMMC, NULL,
+                               0x100000ull, 1024, &brc, head, &hlen)
+              && hlen == 512, "cap32: pub_stream honors base (publishes)");
+        cap_pat(want, 0x100000ull, 512, CAP32_SRC_EMMC);
+        CHECK(memcmp(head, want, 512) == 0, "cap32: reader got device-absolute base+off");
+        CHECK(!cap32_pub_stream(wdir, "emmc-002.bin", cap_reader, CAP32_SRC_EMMC, NULL,
+                                0xFFFFFFFFFFF00000ull, 0x200000ull, &brc, NULL, NULL),
+              "cap32: base+size wrap refused");
+    }
 }
 
 static void test_cap32_run(void)
@@ -1219,6 +1283,26 @@ static void test_cap32_run(void)
     CHECK(strcmp(sA + strlen(sA) - 23, "capture-20261226-101112") == 0, "cap32: session dir name from stamp");
     cap_count(sA, &files, &partials);
     CHECK(files == 6 && partials == 0, "cap32: closed folder = 6 files, no .partial (D7)");
+    /* QZ A lock (THE regression the QY review caught): every part must carry
+     * ITS OWN device range. All-identical parts verify clean everywhere
+     * (stick CRCs match the same wrong data) - only a content-level check
+     * here catches a missing per-part base. */
+    {
+        unsigned long c0 = 0, c1 = 0, c2 = 0;
+        unsigned long long s0 = 0, s1 = 0, s2 = 0;
+        unsigned char head2[16], pat[16];
+        CHECK(host_crc(sA, "emmc-000.bin", &c0, &s0)
+              && host_crc(sA, "emmc-001.bin", &c1, &s1)
+              && host_crc(sA, "emmc-002.bin", &c2, &s2), "cap32: parts readable for the base lock");
+        CHECK(c0 != c1 && c1 != c2 && c0 != c2, "cap32: DISTINCT per-part CRCs (no LBA-0 clones)");
+        CHECK(s0 == 8388608ull && s1 == 8388608ull && s2 == 4194304ull, "cap32: part sizes 8/8/4 MiB");
+        cap_pat(pat, 0, 16, CAP32_SRC_EMMC);
+        (void)host_head(sA, "emmc-000.bin", head2, 16);
+        CHECK(memcmp(head2, pat, 16) == 0, "cap32: part0 content = device bytes [0..)");
+        cap_pat(pat, 0x800000ull, 16, CAP32_SRC_EMMC);
+        (void)host_head(sA, "emmc-001.bin", head2, 16);
+        CHECK(memcmp(head2, pat, 16) == 0, "cap32: part1 content = device bytes [8 MiB..)");
+    }
     { lstrcpynA(fin, sA, (int)sizeof(fin)); catA(fin, (int)sizeof(fin), "\\capture.txt"); }
     CHECK(cap_read_file(fin, catbuf, (int)sizeof(catbuf), &cn)
           && memcmp(catbuf, "SENSUS-CAPTURE-1 ihu-3.2\r\n", 26) == 0, "cap32: emitted catalog header");

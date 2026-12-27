@@ -115,8 +115,15 @@ probe30 cross-check will have confirmed).
 1. **4-sector ceiling**: not yet measured on our unit's DSK0; QR rev2's
    ladder makes capture success independent of the answer, and the report
    will show which path was used (fast path vs per-sector: inferable from
-   `ce_*_bad` presence + blob CRCs).
+   `ce_*_bad` presence + blob CRCs). QZ settles it on the next trip: the
+   capture SG lane now logs tier hit-counts (`tiers 4s=.. 1s=..`).
 2. Whether their bad-sector zone includes LBA 0 (see §2c).
+   **CONFIRMED OURS (QY field, 2026-12-27):** zone starts ABOVE 0 - the
+   first two capture attempts zero-filled exactly 1017 sectors then died at
+   a fully-unreadable 256 KiB window (= 505 partial + 512 window, so zone
+   start LBA % 512 == 7; LBA 0..6 readable). QZ applies their adopted
+   §4 policy for real: zero-fill-AND-CONTINUE with a liveness probe past
+   the window; the run no longer aborts inside the zone.
 3. Their `disk_open` uses `CreateFileW("DSK0:")` (no storeapi at all). We
    have proven `OpenStore` + ioctl on 3.2 (QM, DSK1_). Both paths presumably
    reach the same driver; for M2 prefer **our proven path** (OpenStore),

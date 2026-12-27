@@ -346,9 +346,50 @@ static int crc_file(const WCHAR *path, unsigned long *crc_out,
     return 1;
 }
 
+/* QZ C: name the failing stage + position (the QY field run could only be
+ * diagnosed as "publish emmc-000.bin failed" - stick-private log lines that
+ * cost nothing but make any future field failure self-explaining). */
+static void pub_fail_log(const char *what, const char *leaf,
+                         unsigned long long pos, DWORD err)
+{
+    char m[128], nb[24];
+    lstrcpynA(m, "cap32: ", (int)sizeof(m));
+    catA(m, (int)sizeof(m), what);
+    catA(m, (int)sizeof(m), " ");
+    catA(m, (int)sizeof(m), leaf);
+    catA(m, (int)sizeof(m), " @");
+    u32s((unsigned)(pos & 0xFFFFFFFFull), nb);
+    catA(m, (int)sizeof(m), nb);              /* chunk-granular < 4 GiB: low word */
+    catA(m, (int)sizeof(m), " err=");
+    { static const char hx[] = "0123456789ABCDEF"; int i;
+      for (i = 7; i >= 0; i--) { char d[2]; d[0] = hx[(err >> (i * 4)) & 0xF]; d[1] = 0;
+                                 catA(m, (int)sizeof(m), d); } }
+    log_msg(m);
+}
+
+/* QZ C: trail line per published file - on a completed run capture.txt is the
+ * catalog, but on an ABORTED one these lines are the only record of what is
+ * trustworthy on the stick. */
+static void pub_done_log(const char *leaf, unsigned long long bytes,
+                         unsigned long crc)
+{
+    char m[96], nb[24];
+    lstrcpynA(m, "cap32: published ", (int)sizeof(m));
+    catA(m, (int)sizeof(m), leaf);
+    catA(m, (int)sizeof(m), " ");
+    u32s((unsigned)(bytes & 0xFFFFFFFFull), nb);
+    catA(m, (int)sizeof(m), nb);
+    catA(m, (int)sizeof(m), " B crc=");
+    { static const char hx[] = "0123456789ABCDEF"; int i;
+      for (i = 7; i >= 0; i--) { char d[2]; d[0] = hx[(crc >> (i * 4)) & 0xF]; d[1] = 0;
+                                 catA(m, (int)sizeof(m), d); } }
+    log_msg(m);
+}
+
 int cap32_pub_stream(const WCHAR *dir, const char *leaf,
                      Cap32ReadFn rd_fn, int src, void *rd_ctx,
-                     unsigned long long size, unsigned long *crc_out,
+                     unsigned long long base, unsigned long long size,
+                     unsigned long *crc_out,
                      unsigned char *head_out, unsigned long *head_len_out)
 {
     WCHAR wfin[2 * MAX_PATH], wtmp[2 * MAX_PATH];
@@ -361,6 +402,7 @@ int cap32_pub_stream(const WCHAR *dir, const char *leaf,
     if (!dir || !cap32_managed_ok(leaf) || !rd_fn) return 0;
     if (ends_with(leaf, ".partial")) return 0;
     if (size == 0 || size > 0xFFFFFFFFull) return 0;   /* catalog field is 32-bit */
+    if (base + size < base) return 0;                  /* QZ: device-absolute range must not wrap */
 
     path_join(wfin, (int)(sizeof(wfin) / sizeof(wfin[0])), dir, leaf);
     path_join(wtmp, (int)(sizeof(wtmp) / sizeof(wtmp[0])), dir, leaf);
@@ -376,8 +418,15 @@ int cap32_pub_stream(const WCHAR *dir, const char *leaf,
 
     for (left = size; left; ) {
         unsigned long n = (left > CAP32_CHUNK) ? CAP32_CHUNK : (unsigned long)left;
-        if (!rd_fn(rd_ctx, src, off, buf, n)) break;
-        if (!WriteFile(h, buf, n, &wr, NULL) || wr != n) break;
+        SetLastError(0);
+        if (!rd_fn(rd_ctx, src, base + off, buf, n)) {   /* QZ A: device-absolute */
+            pub_fail_log("READ", leaf, base + off, GetLastError());
+            break;
+        }
+        if (!WriteFile(h, buf, n, &wr, NULL) || wr != n) {
+            pub_fail_log("WRITE", leaf, base + off, GetLastError());
+            break;
+        }
         crc = crc32_update(crc, buf, n);
         off += n;
         left -= n;
@@ -442,7 +491,7 @@ int cap32_pub_mem(const WCHAR *dir, const char *leaf, const void *data, unsigned
     unsigned long crc = 0;
     if (!data || len == 0) return 0;
     m.p = (const unsigned char *)data; m.off = 0; m.len = len;
-    if (!cap32_pub_stream(dir, leaf, mem_read, 0, &m, len, &crc, NULL, NULL)) return 0;
+    if (!cap32_pub_stream(dir, leaf, mem_read, 0, &m, 0ull, len, &crc, NULL, NULL)) return 0;
     return crc == crc32_update(0, data, len);      /* marker semantics: crc32(filebytes) */
 }
 
@@ -689,10 +738,11 @@ int cap32_run(Cap32Job *job)
          * FAIL a short device (never silently zero-padded -> a dead chip could
          * not masquerade as a valid image) */
         if (!cap32_pub_stream(job->session_dir, CAP32_NOR_NAME, job->read_range,
-                              CAP32_SRC_NOR, job->cb_ctx, job->nor_bytes, &crc,
+                              CAP32_SRC_NOR, job->cb_ctx, 0ull, job->nor_bytes, &crc,
                               NULL, NULL)
             || !cap32_cat_add(&cat, CAP32_NOR_NAME, crc, (unsigned long)job->nor_bytes))
         { jerr(job, "publish nor-full.bin failed", 0); goto done; }
+        pub_done_log(CAP32_NOR_NAME, job->nor_bytes, crc);
         job->published++;
     }
 
@@ -701,8 +751,12 @@ int cap32_run(Cap32Job *job)
         if (cb_cancelled(job)) { jerr(job, "cancelled before part", 0); goto done; }
         if (!cb_vol(job)) { jerr(job, "volume gone before part", 0); goto done; }
         if (job->progress) job->progress(job->cb_ctx, ++step, steps);
+        /* QZ A: base = device-absolute start of THIS part. Without it every
+         * part re-streamed LBA 0 (QY review finding; host-locked by the
+         * distinct-per-part CRC check in tools/host_test.c). */
         if (!cap32_pub_stream(job->session_dir, parts[i].leaf, job->read_range,
-                              CAP32_SRC_EMMC, job->cb_ctx, parts[i].bytes, &crc,
+                              CAP32_SRC_EMMC, job->cb_ctx, parts[i].start_byte,
+                              parts[i].bytes, &crc,
                               (i == 0) ? head : NULL, (i == 0) ? &head_len : NULL))
         {
             char w[64];
@@ -712,6 +766,7 @@ int cap32_run(Cap32Job *job)
             jerr(job, w, 0);
             goto done;
         }
+        pub_done_log(parts[i].leaf, parts[i].bytes, crc);
         pcrc[i] = crc;
         if (i == 0 && head_len == 512) mbr_crc = crc32_update(0, head, 512);
         if (!cap32_cat_add(&cat, parts[i].leaf, crc, (unsigned long)parts[i].bytes))

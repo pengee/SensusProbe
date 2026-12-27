@@ -306,20 +306,14 @@ static void PaintPicker(QPainter &painter, const QRect &tile)
         painter.drawText(QPoint(32, ry + 38), QString::fromUtf8(line));
     }
 
-    /* button row: scroll arrows + START + CANCEL (rects = spui_hit) */
+    /* button row: START + CANCEL (rects = spui_hit). QZ: the ^/v scroll
+     * arrows are GONE - all rows are visible, and the arrows were proven
+     * silent dead taps (capture sensusprobe-QY). Their space stays empty on
+     * purpose: widening START would allow accidental starts. */
     {
         int by = tile.top() + SPUI_BTN_Y;
-        QRect up(SPUI_B_UP_X0, by, SPUI_B_UP_X1 - SPUI_B_UP_X0, SPUI_BTN_H);
-        QRect dn(SPUI_B_DN_X0, by, SPUI_B_DN_X1 - SPUI_B_DN_X0, SPUI_BTN_H);
         QRect st(SPUI_B_ST_X0, by, SPUI_B_ST_X1 - SPUI_B_ST_X0, SPUI_BTN_H);
         QRect ca(SPUI_B_CA_X0, by, SPUI_B_CA_X1 - SPUI_B_CA_X0, SPUI_BTN_H);
-
-        painter.setPen(QColor(120, 135, 155));
-        painter.setBrush(QColor(30, 34, 42));
-        painter.drawRect(up);
-        painter.drawRect(dn);
-        painter.drawText(up, Qt::AlignCenter, QString::fromUtf8("^"));
-        painter.drawText(dn, Qt::AlignCenter, QString::fromUtf8("v"));
 
         painter.setPen(QColor(160, 240, 180));
         painter.setBrush(QColor(40, 110, 60));           /* ok-color like progress bar */
@@ -330,21 +324,6 @@ static void PaintPicker(QPainter &painter, const QRect &tile)
         painter.setBrush(QColor(70, 40, 34));
         painter.drawRect(ca);
         painter.drawText(ca, Qt::AlignCenter, QString::fromUtf8("CANCEL"));
-
-        if (SPUI_ROWS > SPUI_VISIBLE) {
-            char nb[12];
-            char m[24];
-            /* scroll position marker, top-right of the list area */
-            lstrcpynA(m, "", (int)sizeof(m));
-            u32s((unsigned)(scroll + 1), nb); catA(m, (int)sizeof(m), nb);
-            catA(m, (int)sizeof(m), "-");
-            u32s((unsigned)(scroll + SPUI_VISIBLE > SPUI_ROWS ? SPUI_ROWS : scroll + SPUI_VISIBLE), nb);
-            catA(m, (int)sizeof(m), nb);
-            catA(m, (int)sizeof(m), "/5");
-            painter.setPen(QColor(120, 135, 155));
-            painter.drawText(QRect(tile.width() - 140, tile.top() + SPUI_LIST_TOP - 34,
-                                   116, 30), Qt::AlignRight, QString::fromUtf8(m));
-        }
     }
 }
 

@@ -133,10 +133,15 @@ int cap32_sidecar_render(const Cap32Geom *g, const Cap32Part *parts, int nparts,
  * FlushFileBuffers -> close -> size check -> rename -> reopen + CRC re-verify.
  * Existing target or .partial = refusal (never replace). On failure the
  * .partial is removed and 0 returned. head_out/head_len_out optionally
- * receive the first <=512 bytes AS READ BACK FROM MEDIA (MBR CRC source). */
+ * receive the first <=512 bytes AS READ BACK FROM MEDIA (MBR CRC source).
+ * base (QZ): DEVICE-absolute byte offset of this leaf's first byte. The
+ * reader is called at base + off. NOR/mem sources use base 0; eMMC part i
+ * MUST use parts[i].start_byte - omitting it silently re-published LBA 0 in
+ * every part (QY review; host lock: distinct per-part CRCs). */
 int cap32_pub_stream(const WCHAR *dir, const char *leaf,
                      Cap32ReadFn rd, int src, void *rd_ctx,
-                     unsigned long long size, unsigned long *crc_out,
+                     unsigned long long base, unsigned long long size,
+                     unsigned long *crc_out,
                      unsigned char *head_out, unsigned long *head_len_out);
 /* same protocol from a memory image; verifies reopen crc == crc32(image). */
 int cap32_pub_mem(const WCHAR *dir, const char *leaf, const void *data,

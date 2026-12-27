@@ -81,7 +81,7 @@ field files, byte-exact catalog grammar, and mutation/negative locks.
 |---|---|
 | `rd=<STORENAME>` | RAW-PASS opt-in: SG_REQ reads of that store (human gate; never automatic) |
 | `probe=<lba[,...]` / `probe=tailscan` | 4 KiB header pulls at LBAs / deterministic tail scan |
-| `nor=1` | consented NOR lanes: DRF1/DRF2 census + `NStorageLib` key-walk + FMD/FTD open-record |
+| `nor=1` | OPTIONAL since QZ: harvests the NOR lanes (DRF1/DRF2 + `NStorageLib` key-walk + FMD/FTD record) already during the **census**, so the inventory carries the `nor.*` section. Without it the same lanes run **on demand at picker START** — the checked KEYS row + START tap is the consent; a bare stick is enough for the full field flow. |
 | `grab=<path[,path]>` | forensics copy list; `!` prefix = per-file PII-consent (offset-only echo) |
 | `grab_ids=1` | allow copies containing ID-shaped tokens (default blocked) |
 | `cap=auto` / `cap=off` | capture lane: run all targets without picker / hide picker |
@@ -97,10 +97,17 @@ field files, byte-exact catalog grammar, and mutation/negative locks.
   [`docs/analysis_store_dispatch_20261226.md`](docs/analysis_store_dispatch_20261226.md)).
   The only sanctioned raw read is `DeviceIoControl IOCTL_DISK_READ` (SG_REQ)
   via the size ladder.
-* Consent gates: `rd=` (store raw), `nor=1` (NOR lanes), `grab` (file copies),
-  picker START (bulk capture). Each consented long op writes a `pending=`
-  marker (store-less `NorStep`/`Cap32` classes count a death without blaming
-  innocent stores).
+* Consent gates: `rd=` (store raw), picker KEYS row + START (NOR lanes;
+  `nor=1` is the same consent expressed in cfg, census-timed), `grab` (file
+  copies), picker START (bulk capture). Each consented long op writes a
+  `pending=` marker (store-less `NorStep`/`Cap32` classes count a death
+  without blaming innocent stores).
+* eMMC capture doctrine (QZ, field-driven): this device has a vendor
+  read-protect zone near LBA 0 (third-party + QY field evidence). Unreadable
+  sectors are zero-filled, COUNTED and reported; a run aborts only when the
+  device answers NEITHER liveness probe (genuinely dead — it can never
+  masquerade as data) or the zero-filled total passes 1 GiB. `capture.txt`
+  certifies the container; the run log line certifies the holes.
 * PII: no VIN/plate/MAC in reports; copied content passes the sieve; NOR backup
   blobs contain cleartext phone numbers — stick-private; NOR/`sys_*`/flashlite
   blobs are NEVER committed (`capture/` is gitignored).
