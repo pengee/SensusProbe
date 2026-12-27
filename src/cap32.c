@@ -405,8 +405,14 @@ int cap32_pub_stream(const WCHAR *dir, const char *leaf,
 
     {   unsigned long crc2 = 0;
         unsigned long long sz2 = 0;
-        if (!crc_file(wfin, &crc2, &sz2, head_out, head_len_out)) return 0;
-        if (sz2 != size || crc2 != crc) return 0;  /* media re-read mismatch -> abort */
+        /* M1 fix (review 2026-12-27): both exits MUST free(buf) - a stick
+         * re-read glitch aborts the run while the app survives at the picker,
+         * and every retried START would leak another 256 KiB chunk buffer.
+         * Deliberately NOT routed to fail: - its DeleteFileW(wtmp) targets
+         * "our own temp only" doctrine; after the rename it would no-op but
+         * muddy that invariant. */
+        if (!crc_file(wfin, &crc2, &sz2, head_out, head_len_out)) { free(buf); return 0; }
+        if (sz2 != size || crc2 != crc) { free(buf); return 0; }  /* re-read mismatch -> abort */
         if (crc_out) *crc_out = crc2;
     }
     free(buf);
