@@ -101,6 +101,12 @@ void  api_report(void);
 extern volatile LONG g_probe_state;        /* 0 idle 1 running 2 done 3 cancelled
                                             * 4 targets-picker 5 capture (M3) */
 extern volatile LONG g_probe_step, g_probe_total;
+/* RA per-byte progress (capture lane only, 0..1000 per-mille; 0 = not yet
+ * reported, UI falls back to file-count math). Raw single-value writes ->
+ * no torn reads across the GUI/worker boundary. */
+extern volatile LONG g_probe_sperm;        /* session bytes done (incl. verify pass) */
+extern volatile LONG g_probe_fperm;        /* current file bytes done               */
+extern volatile DWORD g_cap_start_tick;    /* capture-lane entry tick (ETA source)  */
 extern volatile LONG g_cancel;
 extern volatile LONG g_cap_abort;          /* M3: in-app CANCEL during capture
                                             * (aborts the run, NOT the process) */
@@ -266,6 +272,27 @@ static unsigned spui_chunk_count(unsigned long long bytes, unsigned long chunk)
 {
     if (!chunk) return 0;
     return (unsigned)((bytes + chunk - 1) / chunk);
+}
+
+/* RA progress math (pure, host-locked). permille: 0..1000, total 0 -> 0. */
+static int spui_permille(unsigned long long done, unsigned long long total)
+{
+    if (!total) return 0;
+    if (done >= total) return 1000;
+    return (int)((done * 1000ull) / total);
+}
+/* ETA minutes from the session rate so far: -1 = not computable yet,
+ * 999 = beyond display range (shown as ">16 h"). Raw rate, no smoothing -
+ * honest on this bus (sleep/resume changes speed mid-run; the number just
+ * follows reality). */
+static int spui_eta_minutes(unsigned long long done, unsigned long long total,
+                            unsigned long elapsed_s)
+{
+    unsigned long long est;
+    if (!done || !total || done >= total) return -1;
+    est = ((unsigned long long)elapsed_s * (total - done) + done - 1) / done; /* ceil s */
+    est = (est + 59) / 60;
+    return est > 999ull ? 999 : (int)est;
 }
 
 /* Free-space gate at START (spec D: total + 2 MiB - the same margin

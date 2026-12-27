@@ -390,7 +390,8 @@ int cap32_pub_stream(const WCHAR *dir, const char *leaf,
                      Cap32ReadFn rd_fn, int src, void *rd_ctx,
                      unsigned long long base, unsigned long long size,
                      unsigned long *crc_out,
-                     unsigned char *head_out, unsigned long *head_len_out)
+                     unsigned char *head_out, unsigned long *head_len_out,
+                     Cap32PosFn pos, void *pos_ctx)
 {
     WCHAR wfin[2 * MAX_PATH], wtmp[2 * MAX_PATH];
     BYTE *buf;
@@ -416,6 +417,7 @@ int cap32_pub_stream(const WCHAR *dir, const char *leaf,
     h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) { free(buf); return 0; }
 
+    if (pos) pos(pos_ctx, 0, size);                    /* RA: announce the step */
     for (left = size; left; ) {
         unsigned long n = (left > CAP32_CHUNK) ? CAP32_CHUNK : (unsigned long)left;
         SetLastError(0);
@@ -430,6 +432,7 @@ int cap32_pub_stream(const WCHAR *dir, const char *leaf,
         crc = crc32_update(crc, buf, n);
         off += n;
         left -= n;
+        if (pos) pos(pos_ctx, off, size);
     }
     FlushFileBuffers(h);                           /* their order: flush -> close -> size */
     CloseHandle(h);
@@ -491,7 +494,7 @@ int cap32_pub_mem(const WCHAR *dir, const char *leaf, const void *data, unsigned
     unsigned long crc = 0;
     if (!data || len == 0) return 0;
     m.p = (const unsigned char *)data; m.off = 0; m.len = len;
-    if (!cap32_pub_stream(dir, leaf, mem_read, 0, &m, 0ull, len, &crc, NULL, NULL)) return 0;
+    if (!cap32_pub_stream(dir, leaf, mem_read, 0, &m, 0ull, len, &crc, NULL, NULL, NULL, NULL)) return 0;
     return crc == crc32_update(0, data, len);      /* marker semantics: crc32(filebytes) */
 }
 
@@ -663,14 +666,30 @@ static int cb_vol(Cap32Job *j)
     return 0;
 }
 
+/* RA: per-file byte progress -> session view (data pass + equal verify pass) */
+typedef struct {
+    Cap32Job         *j;
+    unsigned long long sess_base;
+    unsigned long long sess_total;
+} Cap32PosCtx;
+
+static void cap32_pos_wrap(void *v, unsigned long long done, unsigned long long size)
+{
+    Cap32PosCtx *p = (Cap32PosCtx *)v;
+    if (p->j->file_progress)
+        p->j->file_progress(p->j->cb_ctx, done, size,
+                            p->sess_base + done, p->sess_total);
+}
+
 int cap32_run(Cap32Job *job)
 {
     Cap32Cat cat;
     Cap32Part parts[CAP32_MAX_PARTS];
     unsigned long pcrc[CAP32_MAX_PARTS];
     Cap32Geom g;
+    Cap32PosCtx pc;
     unsigned char head[512];
-    unsigned long head_len = 0, mbr_crc = 0;
+    unsigned long long head_len = 0, mbr_crc = 0;
     unsigned long long total_bytes = 0;
     Buf b;
     int nparts = 0, i, step = 0, steps, ok = 0;
@@ -707,6 +726,12 @@ int cap32_run(Cap32Job *job)
     steps = ((job->targets & CAP32_T_NOR) ? 1 : 0) + nparts
           + (job->emit_sidecar ? 1 : 0) + 2;       /* +verify pass +catalog */
 
+    /* RA session bytes: every data byte gets published AND re-read in the
+     * verify pass, so the honest denominator is 2x the data volume. (Sidecar
+     * + catalog are bytes-sized; ignored.) */
+    pc.j = job; pc.sess_base = 0;
+    pc.sess_total = 2ull * total_bytes;
+
     /* --- pre-flight: liveness, read-only refusal, free-space gate (req 10) --- */
     if (!cb_vol(job)) { jerr(job, "volume gone (pre-flight)", 0); return 0; }
     {
@@ -739,10 +764,11 @@ int cap32_run(Cap32Job *job)
          * not masquerade as a valid image) */
         if (!cap32_pub_stream(job->session_dir, CAP32_NOR_NAME, job->read_range,
                               CAP32_SRC_NOR, job->cb_ctx, 0ull, job->nor_bytes, &crc,
-                              NULL, NULL)
+                              NULL, NULL, cap32_pos_wrap, &pc)
             || !cap32_cat_add(&cat, CAP32_NOR_NAME, crc, (unsigned long)job->nor_bytes))
         { jerr(job, "publish nor-full.bin failed", 0); goto done; }
         pub_done_log(CAP32_NOR_NAME, job->nor_bytes, crc);
+        pc.sess_base += job->nor_bytes;
         job->published++;
     }
 
@@ -757,7 +783,8 @@ int cap32_run(Cap32Job *job)
         if (!cap32_pub_stream(job->session_dir, parts[i].leaf, job->read_range,
                               CAP32_SRC_EMMC, job->cb_ctx, parts[i].start_byte,
                               parts[i].bytes, &crc,
-                              (i == 0) ? head : NULL, (i == 0) ? &head_len : NULL))
+                              (i == 0) ? head : NULL, (i == 0) ? &head_len : NULL,
+                              cap32_pos_wrap, &pc))
         {
             char w[64];
             lstrcpynA(w, "publish ", (int)sizeof(w));
@@ -767,6 +794,7 @@ int cap32_run(Cap32Job *job)
             goto done;
         }
         pub_done_log(parts[i].leaf, parts[i].bytes, crc);
+        pc.sess_base += parts[i].bytes;
         pcrc[i] = crc;
         if (i == 0 && head_len == 512) mbr_crc = crc32_update(0, head, 512);
         if (!cap32_cat_add(&cat, parts[i].leaf, crc, (unsigned long)parts[i].bytes))
@@ -793,8 +821,20 @@ int cap32_run(Cap32Job *job)
     if (cb_cancelled(job)) { jerr(job, "cancelled before verify pass", 0); goto done; }
     if (!cb_vol(job)) { jerr(job, "volume gone before verify", 0); goto done; }
     if (job->progress) job->progress(job->cb_ctx, ++step, steps);
-    if (!cap32_verify_all(job->session_dir, &cat))
-    { jerr(job, "second verify pass failed", 0); goto done; }
+    {   /* RA: verify per-record (was one opaque cap32_verify_all) so the
+         * verify pass gets visible file-by-file session progress too. */
+        int all_ok = cat.n > 0;
+        for (i = 0; i < cat.n; i++) {
+            int fok = all_ok ? cap32_verify_file(job->session_dir, &cat.rec[i]) : 0;
+            (void)fok;
+            if (job->file_progress)
+                job->file_progress(job->cb_ctx, cat.rec[i].bytes, cat.rec[i].bytes,
+                                   pc.sess_base + cat.rec[i].bytes, pc.sess_total);
+            if (!fok) all_ok = 0;
+            pc.sess_base += cat.rec[i].bytes;
+        }
+        if (!all_ok) { jerr(job, "second verify pass failed", 0); goto done; }
+    }
 
     buf_init(&b);
     if (!cap32_cat_render(&cat, &b) || !b.p)

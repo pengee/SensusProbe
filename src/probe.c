@@ -8,6 +8,9 @@ volatile LONG g_probe_step = 0;
 volatile LONG g_probe_total = 11;
 volatile LONG g_cancel = 0;
 volatile LONG g_cap_abort = 0;
+volatile LONG g_probe_sperm = 0;             /* RA: capture session permille   */
+volatile LONG g_probe_fperm = 0;             /* RA: capture current-file permille */
+volatile DWORD g_cap_start_tick = 0;         /* RA: capture-lane entry (ETA)   */
 CRITICAL_SECTION g_ui_lock;
 
 static char g_status[768] = "starting...";

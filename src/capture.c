@@ -47,6 +47,10 @@ typedef struct {
     char    vol_id[80];          /* stick identity captured at start      */
     int     nor_sel;             /* progress-map inputs                   */
     int     nparts;
+    /* RA byte-progress status context (worker thread only) */
+    int     step, total;         /* current file index / file count       */
+    char    what[48];            /* current file label (from cap_progress)*/
+    unsigned long long pos_last; /* last chunk 'done' reported (rate text)*/
 } CapCtx;
 
 /* ---------------- Cap32Job callbacks ---------------------------------------- */
@@ -108,7 +112,53 @@ static void cap_progress(void *ctx, int step, int total)
         else
             catA(msg, (int)sizeof(msg), ": capture.txt");
     }
+    /* RA: keep step/label for the byte-level line (cap_file_progress) */
+    c->step = step; c->total = total; c->pos_last = 0;
+    lstrcpynA(c->what, msg + strlen("capturing "), (int)sizeof(c->what));
     ui_status(msg);
+}
+
+/* RA: byte-level progress -> permilles (every chunk) + human status line
+ * (~every 16 MiB, plus on finish). sess_* already include the verify pass. */
+static void cap_file_progress(void *ctx, unsigned long long done,
+                              unsigned long long stot,
+                              unsigned long long sd, unsigned long long sstot)
+{
+    CapCtx *c = (CapCtx *)ctx;
+    int sp = spui_permille(sd, sstot), fp = spui_permille(done, stot);
+    unsigned long elapsed_s;
+    int eta, repaint;
+
+    InterlockedExchange(&g_probe_sperm, sp);
+    InterlockedExchange(&g_probe_fperm, fp);
+
+    repaint = (done == stot)
+           || ((done >> 24) != (unsigned long long)(c->pos_last >> 24)); /* per 16 MiB */
+    c->pos_last = done;
+    if (!repaint) return;
+
+    elapsed_s = (unsigned long)((DWORD)(GetTickCount() - g_cap_start_tick) / 1000u);
+    eta = spui_eta_minutes(sd, sstot, elapsed_s);
+    {
+        char m[128], nb[12];
+        lstrcpynA(m, "capturing ", (int)sizeof(m));
+        catA(m, (int)sizeof(m), c->what);                    /* "12/27: emmc-011.bin" */
+        catA(m, (int)sizeof(m), " ");
+        u32s((unsigned)(fp / 10), nb);      catA(m, (int)sizeof(m), nb);
+        catA(m, (int)sizeof(m), "%  session ");
+        u32s((unsigned)(sp / 10), nb);      catA(m, (int)sizeof(m), nb);
+        catA(m, (int)sizeof(m), "%");
+        if (eta < 0)
+            catA(m, (int)sizeof(m), "  ETA ...");
+        else if (eta >= 999)
+            catA(m, (int)sizeof(m), "  ETA >16h");
+        else {
+            catA(m, (int)sizeof(m), "  ETA ~");
+            u32s((unsigned)eta, nb);        catA(m, (int)sizeof(m), nb);
+            catA(m, (int)sizeof(m), " min");
+        }
+        ui_status(m);
+    }
 }
 
 /* ---------------- helpers --------------------------------------------------- */
@@ -525,9 +575,14 @@ int sp_capture_run(int mask)
         job.vol_ok      = cap_vol_ok;
         job.cancelled   = cap_cancelled;
         job.progress    = cap_progress;
+        job.file_progress = cap_file_progress;      /* RA byte-level + ETA   */
         job.cb_ctx      = &cx;
 
         ui_status("capture: started (this takes a while)");
+        /* RA progress baseline: reset per-milles, start the ETA clock */
+        InterlockedExchange(&g_probe_sperm, 0);
+        InterlockedExchange(&g_probe_fperm, 0);
+        g_cap_start_tick = GetTickCount();
         sp_state_cap_begin();                       /* pending "Cap32" on the stick */
         __try {
             ok = cap32_run(&job);

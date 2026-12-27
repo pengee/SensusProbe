@@ -223,23 +223,39 @@ static void PaintStatus(QPainter &painter, const QRect &tile)
         }
     }
 
-    /* progress bar */
+    /* progress bars (RA): main = session bytes during capture (per-mille,
+     * verified-included) else file-count; secondary thin bar = current file */
     {
+        int perm;
+        if (state == SP_ST_CAPTURE && g_probe_sperm > 0) perm = (int)g_probe_sperm;
+        else perm = total > 0 ? (int)((long long)(step > total ? total : step) * 1000 / total) : 0;
         QRect bar(24, y + 6, tile.width() - 48, 18);
         painter.setPen(QColor(70, 100, 130));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(bar);
-        if (total > 0) {
-            /* fraction clamp (27-part capture steps must never overrun) */
-            long long w = (long long)(bar.width() - 4) * (step > total ? total : step) / total;
+        if (perm > 0) {
+            long long w = (long long)(bar.width() - 4) * perm / 1000;
             painter.setBrush(state == 2 ? QColor(90, 200, 120)
                               : state == 3 ? QColor(230, 160, 80)
                               : state == SP_ST_CAPTURE ? QColor(150, 120, 250)
                               : QColor(96, 165, 250));
             painter.drawRect(bar.x() + 2, bar.y() + 2, (int)w, bar.height() - 4);
         }
+        if (state == SP_ST_CAPTURE) {
+            /* current-file bar: purple-on-dark, right below the session bar */
+            QRect fb(24, bar.bottom() + 4, tile.width() - 48, 10);
+            painter.setPen(QColor(70, 100, 130));
+            painter.drawRect(fb);
+            if (g_probe_fperm > 0) {
+                long long w = (long long)(fb.width() - 4) * (int)g_probe_fperm / 1000;
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(96, 165, 250));      /* file = blue, session = purple */
+                painter.drawRect(fb.x() + 2, fb.y() + 2, (int)w, fb.height() - 4);
+                painter.setPen(Qt::NoPen);                   /* restore for later paint       */
+            }
+        }
     }
-    y += 44;
+    y += (state == SP_ST_CAPTURE) ? 60 : 44;
 
     /* result block (wrap on spaces; \n = hard break) */
     if (result[0]) {

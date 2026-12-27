@@ -89,6 +89,17 @@ typedef struct {
 typedef int (*Cap32ReadFn)(void *ctx, int src, unsigned long long abs_byte,
                            void *dst, unsigned long n);
 
+/* RA byte-level progress, job level: sess_* cover the WHOLE run (data written
+ * + equal second verify pass over it). Optional (NULL ok); worker thread
+ * only. cap32_pub_stream's simpler per-file twin: Cap32PosFn. */
+typedef void (*Cap32FileProgressFn)(void *ctx,
+                                    unsigned long long step_done,
+                                    unsigned long long step_total,
+                                    unsigned long long sess_done,
+                                    unsigned long long sess_total);
+typedef void (*Cap32PosFn)(void *ctx, unsigned long long done,
+                           unsigned long long size);
+
 /* leaf grammar: 1..47 chars, printable non-space ASCII 0x21..0x7E */
 int cap32_leaf_ok(const char *leaf);
 /* closed vocabulary (Catalog.h::managedFile): nor-full.bin | emmc-[0-9]{3}.bin |
@@ -142,7 +153,8 @@ int cap32_pub_stream(const WCHAR *dir, const char *leaf,
                      Cap32ReadFn rd, int src, void *rd_ctx,
                      unsigned long long base, unsigned long long size,
                      unsigned long *crc_out,
-                     unsigned char *head_out, unsigned long *head_len_out);
+                     unsigned char *head_out, unsigned long *head_len_out,
+                     Cap32PosFn pos, void *pos_ctx);
 /* same protocol from a memory image; verifies reopen crc == crc32(image). */
 int cap32_pub_mem(const WCHAR *dir, const char *leaf, const void *data,
                   unsigned long len);
@@ -175,6 +187,7 @@ typedef struct {
     int            (*vol_ok)(void *ctx);      /* optional; else vol_id is re-fetched+compared */
     int            (*cancelled)(void *ctx);   /* optional; checked BETWEEN files only */
     void           (*progress)(void *ctx, int step, int total); /* optional */
+    Cap32FileProgressFn file_progress;        /* optional (RA): byte-level, see typedef */
     void            *cb_ctx;
     /* results */
     WCHAR            session_dir[2 * MAX_PATH];

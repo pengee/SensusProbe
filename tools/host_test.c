@@ -778,6 +778,14 @@ static void test_ui_model(void)
     CHECK(spui_hit(600, TT + SPUI_BTN_Y - 2, 0, TT, &row) == SPUI_H_NONE, "ui: above buttons -> NONE");
     CHECK(spui_hit(600, TT + SPUI_BTN_Y + SPUI_BTN_H, 0, TT, &row) == SPUI_H_NONE, "ui: below buttons -> NONE");
 
+    /* ---- RA progress math ---- */
+    CHECK(spui_permille(0, 100) == 0 && spui_permille(1, 2) == 500
+          && spui_permille(100, 100) == 1000 && spui_permille(200, 100) == 1000
+          && spui_permille(5, 0) == 0, "ui: permille math");
+    CHECK(spui_eta_minutes(0, 100, 50) == -1 && spui_eta_minutes(100, 100, 50) == -1
+          && spui_eta_minutes(500, 1000, 600) == 10
+          && spui_eta_minutes(1, 1000, 60) == 999, "ui: ETA math (unknown/exact/capped)");
+
     /* ---- row toggle semantics ---- */
     {
         int all = SP_ROW_B(0) | SP_ROW_B(1) | SP_ROW_B(2) | SP_ROW_B(3) | SP_ROW_B(4);
@@ -912,6 +920,23 @@ static int cap_reader(void *ctx, int src, unsigned long long off, void *dst, uns
 }
 /* QZ locks: re-read published files host-side. cap_pat is position-folding,
  * so distinct content per device range is directly provable. */
+/* RA session-progress recorder: monotonic session bytes, constant total,
+ * done<=step_total always. Violations flip g_fp_viol for later CHECKs. */
+static long long g_fp_last_sess = -1;
+static unsigned long long g_fp_sess_total0 = 0;
+static int g_fp_calls, g_fp_viol;
+static void fp_record(void *ctx, unsigned long long done, unsigned long long stot,
+                      unsigned long long sd, unsigned long long sst)
+{
+    (void)ctx;
+    g_fp_calls++;
+    if (done > stot) g_fp_viol++;
+    if (g_fp_last_sess >= 0 && sd < (unsigned long long)g_fp_last_sess) g_fp_viol++;
+    if (g_fp_sess_total0 && sst != g_fp_sess_total0) g_fp_viol++;
+    if (!g_fp_sess_total0) g_fp_sess_total0 = sst;
+    g_fp_last_sess = (long long)sd;
+}
+
 static int host_crc(const char *dirA, const char *leaf,
                     unsigned long *crc_out, unsigned long long *sz_out)
 {
@@ -1019,6 +1044,8 @@ static void cap_prep(const char *rootA, Cap32Job *j)
     j->nor_bytes = CAP32_NOR_BYTES_30;                 /* host goldens = 3.0 shape; 3.2 case sets own size */
     j->total_sectors = 4096;                       /* 2 MiB default */
     j->part_mib = 8;
+    j->file_progress = fp_record;                  /* RA progress lock */
+    g_fp_last_sess = -1; g_fp_sess_total0 = 0; g_fp_calls = 0; g_fp_viol = 0;
     g_rd_fault_src = 0xFFFFFFFF; g_rd_fault_after = -1; g_rd_calls = 0;
     g_vol_calls = 0; g_vol_kill_after = -1;
     g_cancel_calls = 0; g_cancel_after = -1;
@@ -1258,12 +1285,13 @@ static void test_cap32_pub(void)
         unsigned long brc = 0, hlen = 0;
         unsigned char head[512], want[512];
         CHECK(cap32_pub_stream(wdir, "emmc-001.bin", cap_reader, CAP32_SRC_EMMC, NULL,
-                               0x100000ull, 1024, &brc, head, &hlen)
+                               0x100000ull, 1024, &brc, head, &hlen, NULL, NULL)
               && hlen == 512, "cap32: pub_stream honors base (publishes)");
         cap_pat(want, 0x100000ull, 512, CAP32_SRC_EMMC);
         CHECK(memcmp(head, want, 512) == 0, "cap32: reader got device-absolute base+off");
         CHECK(!cap32_pub_stream(wdir, "emmc-002.bin", cap_reader, CAP32_SRC_EMMC, NULL,
-                                0xFFFFFFFFFFF00000ull, 0x200000ull, &brc, NULL, NULL),
+                                0xFFFFFFFFFFF00000ull, 0x200000ull, &brc, NULL, NULL,
+                                NULL, NULL),
               "cap32: base+size wrap refused");
     }
 }
@@ -1316,6 +1344,13 @@ static void test_cap32_run(void)
           && strstr(catbuf, " 4194304 emmc-002.bin\r\n") != NULL, "cap32: catalog has NOR + 4 MiB short tail");
     CHECK(cn >= 11 && memcmp(catbuf + cn - 11, " emmc.txt\r\n", 11) == 0, "cap32: emmc.txt is LAST record (D9)");
     CHECK(strstr(catbuf, "capture.txt") == NULL, "cap32: catalog does not list itself");
+    /* RA session-progress lock: monotonic, constant denominator, chunk-granular
+     * enough, final = write pass + verify pass over 28 MiB of data (+sidecar). */
+    CHECK(!g_fp_viol, "ui: capture progress monotonic (sess) + bounded (step)");
+    CHECK(g_fp_calls > 100, "ui: capture progress is chunk-granular (100+ calls)");
+    CHECK(g_fp_last_sess >= 56ll * 1048576ll
+          && g_fp_last_sess <= 56ll * 1048576ll + 4096ll,
+          "ui: session bytes final ~ 2x(NOR+eMMC) incl. verify");
 
     /* sidecar DEFAULT OFF: no emmc.txt; last record = last part */
     cap_del_tree(rA); CreateDirectoryA(rA, NULL);
