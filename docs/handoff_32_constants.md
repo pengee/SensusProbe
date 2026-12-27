@@ -137,9 +137,12 @@ single-byte edits).
   at area 29 `AVP_ResumeInfo`; `BK_MAX_AREAS=64` misses area 64/65). The 26
   include `APS_PROFILE_1..12/_GUEST`, `UI_WLAN_SECURE`, `UI_CARPLAY`,
   `CARPLAY_BACKUP`, `UI_ANDROIDAUTO`, `HMI_VR`, `SDM_WAY`, `RDM_RCR/LRN`,
-  `RTL_DAT` — extractor exports all (flagged UNVERIFIED; logical sizes are
-  extent upper bounds until the blob-internal header field for `GetKeySize`
-  is nailed — open question).
+  `RTL_DAT` — extractor exports all (flagged UNVERIFIED). **Size question
+  settled in the negative:** NOR holds NO size field anywhere (0/40 blobs
+  contain a u32 equal to their recorded size; `GetKeySize` values come from
+  the product-side registry, not the media) — offline logical sizes are
+  extent upper bounds, with measured "data-ends-by" bounds documented per
+  key in the analysis doc.
 
 ## 5. Fail-closed identity constants for a 3.2 capture tool
 

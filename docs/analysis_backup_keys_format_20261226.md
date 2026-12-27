@@ -3,6 +3,11 @@
 Status: **COMPLETE** (all gates run; numbers below are measured, not estimated).
 Author: Track B subagent. Analysis dates: 2026-12-26 / 2026-12-27.
 Deliverable tool: `tools/backup_keys_extract.py` (rewritten on the model proven here).
+Cross-reference: Track A's independent decode `docs/analysis_nor_bkuptbl_20261226.md`
+(`tools/nor_table_decode.py`) derives the same sector-descriptor / `SPA+_BKUPTBL` / block-list addressing
+from the same media and reaches the same verification numbers; the addressing rules are stated here because
+this document's own value is the envelope schema, the entropy and PII audits, the copy/staleness map and
+the standalone extractor.
 Inputs (read-only): `capture/sensusprobe-20261226-230054-QV`, `capture/sensusprobe-20261227-001113-QW`,
 `capture/sensusprobe-20261227-003726-QX` — each `nor_drf1.bin` (12,582,912 B, QX crc32 `0xe4062b49`)
 + 40 `nor_bak_aNN_<KEY>.bin` + `inventory.json` (`sections.nor`).
@@ -24,6 +29,17 @@ capture directory. Two inventory heads were already `redacted` by the on-carrier
 | envelope: magic @0, version @0x20, crc @0x24, UTF-16 path @0x28..0x5F | **FALSE** | magic is `char[16]`; `+0x10` is a u32 that is `0x20` in all 14 instances; no crc field; path is at `+0x14` (§7) |
 | per-sector "journal page" theory for the 0x20 tail | **PARTLY / reframed** | the tail is not a journal: it is a fixed 32-byte **erase-sector descriptor** (§2) |
 | earlier Track B extractor model (`BKUP03` page = area base, fixed-point reserved-block map, "ROTATED" starts) | **FALSE** | that model verified 35/40 with heuristic rotation; the descriptor+blocklist model verifies 37/40 with zero heuristics and predicts every offset before any content search |
+
+**Corrections to this track's own earlier drafts (same discipline applied to myself):**
+
+| claim in an earlier draft of this file | verdict | measured now |
+|---|---|---|
+| descriptor `+0x1E` = "sectors that still follow inside the area" | **FALSE** | `+0x1E == (-sum(+0x00..+0x1D)) & 0xFF`, 170/170; `+0x1F` is the constant `0xC0` (§2). The old rule fits only 4/170 — it was matching the index-byte decay of one area |
+| "predicted offset equals an independent full-blob content search, 34/34" | **OVERSTATED** | whole-blob verbatim search finds only **22/40**, because 11 extents cross a sector window and are not contiguous; the honest independent test is the head-needle (32/32, misses = exactly the 3 stale keys) (§3) |
+| envelope payload starts at `+0x34` or `+0x200` | **WRONG VALUE** | starts at `+0x34` (7 instances) or `+0x414`/`+0x415` (7 instances) (§7) |
+| "no size field in the envelope" (asserted) | **NOW MEASURED** | no 4-byte-aligned u32 in any of the 40 blobs equals its recorded size (0/40), and no crc/sum field matches either — the length is not on the media at all (§8) |
+| header taxonomy (9 own-tag / 4 UTF-16 / 6 blank / rest opaque) | **IMPRECISE** | rebuilt as a stated, reproducible rule: only **3** keys are constant-fill (`FF`); `TVDB1` is 99.6 % `FF` (not "blank `00`"); `TDM_MEM`'s tag is at `+0x04`; LOC_DAT/LOC_DAT2 at `+0x10`, `RTP_RWI` at `+0x11` (§6) |
+| id-like PII tokens "39 hits in 14 keys" | **OFF BY ONE** | 39 hits in **13** keys (§12e) |
 
 ---
 
@@ -212,45 +228,64 @@ areas 30 and above was skipped, and areas 64/65 were never even visited (`BK_MAX
 26 more valid entries (checksums valid, extents allocated, payload present). `size` here is the **extent
 upper bound** (the entry stores no size field; only the library's `GetKeySize` knows the exact length).
 
-| key | area/slot | blk | R | drf1 phys | size ≤ | header | H |
-|---|---|---|---|---|---|---|---|
-| AVP_GenerationInfo | 30/0 | 4 | 0x400 | 0x3d0400 | 4096 | UTF-16 head | 2.06 |
-| APS_PROFILE_1 … _12, _GUEST (13 keys) | 31/0…12 | 1 each | 0x2000 | 0x3e2000 step 0x2000 → 0x3fc000 | 8192 each | binary | 1.42…1.52 |
-| HMI_VR | 32/0 | 11 | 0x8000 | 0x410000 | 360448 | binary | 1.63 |
-| UI_WLAN_SECURE | 33/0 | 1 | 0x800 | 0x4c0800 | 2048 | `UI_BACKUP_DATA` env | 0.19 |
-| NSIRIUS_MPFA | 34/0 | 1 | 0x400 | 0x4d0400 | 1024 | binary | 0.58 |
-| QT_Arbiter_ResumeInfo | 35/0 | 1 | 0x2000 | 0x4e2000 | 8192 | `UI_BACKUP_DATA` env | 0.09 |
-| SDM_WAY | 39/0 | 83 | 0x1000 | 0x621000 | 339968 | binary | 0.36 |
-| UI_NAVI_SECURE3 | 39/1 | 2 | 0x1000 | 0x679000 | 8192 | `UI_BACKUP_DATA` env | 0.86 |
-| RDM_RCR | 57/0 | 48 | 0x1000 | 0x791000 | 196608 | binary | 1.91 |
-| RDM_LRN | 57/1 | 58 | 0x1000 | 0x7c4000 | 237568 | binary | 0.93 |
-| RTL_DAT | 58/0 | 45 | 0x800 | 0x810800 | 92160 | binary | 1.87 |
-| UI_CARPLAY | 59/0 | 1 | 0x800 | 0x830800 | 2048 | `UI_BACKUP_DATA` env | 0.18 |
-| CARPLAY_BACKUP | 59/1 | 1 | 0x800 | 0x831000 | 2048 | blank `FF` | 0.00 |
-| UI_ANDROIDAUTO | 64/0 | 1 | 0x800 | 0xa80800 | 2048 | `UI_BACKUP_DATA` env | 0.41 |
+| key | area/slot | blk | R | drf1 phys | size ≤ | data ends by | header | H |
+|---|---|---|---|---|---|---|---|---|
+| AVP_GenerationInfo | 30/0 | 4 | 0x400 | 0x3d0400 | 4096 | 3411 | UTF-16 head | 2.06 |
+| APS_PROFILE_1 … _12, _GUEST (13 keys) | 31/0…12 | 1 each | 0x2000 | 0x3e2000 step 0x2000 → 0x3fc000 | 8192 each | 6619 / 6617 | binary | 1.42…1.52 |
+| HMI_VR | 32/0 | 11 | 0x8000 | 0x410000 | 360448 | 351740 | binary | 1.63 |
+| UI_WLAN_SECURE | 33/0 | 1 | 0x800 | 0x4c0800 | 2048 | 1481 | `UI_BACKUP_DATA` env | 0.19 |
+| NSIRIUS_MPFA | 34/0 | 1 | 0x400 | 0x4d0400 | 1024 | 55 | binary | 0.58 |
+| QT_Arbiter_ResumeInfo | 35/0 | 1 | 0x2000 | 0x4e2000 | 8192 | 2293 | `UI_BACKUP_DATA` env | 0.09 |
+| SDM_WAY | 39/0 | 83 | 0x1000 | 0x621000 | 339968 | 110736 | binary | 0.36 |
+| UI_NAVI_SECURE3 | 39/1 | 2 | 0x1000 | 0x679000 | 8192 | 3478 | `UI_BACKUP_DATA` env | 0.86 |
+| RDM_RCR | 57/0 | 48 | 0x1000 | 0x791000 | 196608 | 69956 | binary | 1.91 |
+| RDM_LRN | 57/1 | 58 | 0x1000 | 0x7c4000 | 237568 | 235520 | binary | 0.93 |
+| RTL_DAT | 58/0 | 45 | 0x800 | 0x810800 | 92160 | 92160 (no constant tail) | binary | 1.87 |
+| UI_CARPLAY | 59/0 | 1 | 0x800 | 0x830800 | 2048 | 1216 | `UI_BACKUP_DATA` env | 0.18 |
+| CARPLAY_BACKUP | 59/1 | 1 | 0x800 | 0x831000 | 2048 | 0 (entirely `FF`) | blank `FF` | 0.00 |
+| UI_ANDROIDAUTO | 64/0 | 1 | 0x800 | 0xa80800 | 2048 | 1525 | `UI_BACKUP_DATA` env | 0.41 |
+
+`data ends by` = offset just past the last byte that differs from the trailing constant filler (`FF` for
+`AVP_GenerationInfo`/`APS_PROFILE_*`/`HMI_VR`/`NSIRIUS_MPFA`/`SDM_WAY`/`RDM_*`, `00` for the envelope keys
+of area 33/35/39/59/64). It is an empirical bound only — §8 shows the authoritative size is not in NOR.
+`CARPLAY_BACKUP` is the one fully-erased key: its table row is valid, its block is `FF`, so it is
+**never-written**, not "zero content" (same distinction for `HWM_DAT`, `LDM_DAT`, `TVDB2`, §6).
 
 Notes: areas 31 (user profiles), 33 (WLAN), 59/64 (CarPlay / Android Auto) and 39/57/58 (nav/traffic/route
 data) are exactly the areas most likely to hold identifying material, and they are the ones the current
 caps skip. Area 64 is also outside `BK_MAX_AREAS`, so raising only `BK_BLOB_MAX` would still miss it.
 `APS_PROFILE_3…12` share one crc (`0x0ebf4437`) — empty profile slots pre-filled with identical content.
 
+**M3 backlog (flagged, not implemented in this track):** the UI capture row "backup keys" reports
+`40 dumped / 66 present`. Raising `BK_BLOB_MAX` (and `BK_MAX_AREAS` past 64) in `src/nor.c` would capture
+the other 26 keys, but the row's scope/limits were deliberately left unchanged here — extraction of those
+26 is already possible offline from `DRF1:` with `tools/backup_keys_extract.py`, and the only thing the
+carrier adds is the authoritative `GetKeySize` (§8).
+
 ---
 
 ## 6. Payload header taxonomy (40 keys)
 
-| class | count | keys |
+| class | n | keys |
 |---|---|---|
-| `UI_BACKUP_DATA` envelope | 9 | UI_COM_SECURE_USERDATA, UI_COM_SECURE_SYSTEMDATA, UI_HMI_UDATA, UI_HMI, UI_HMI_SECURE, UI_HMI_LOCAL_CONFIG, UI_BT_SECURE, UI_NAVI_SECURE, UI_DTS_PARAM |
-| own ASCII tag | 9 | VCPUEventLog_000, UI_Diag_000, TEL_SCALL_DIAG_PARAM, TEL_SCALL_PARAM, TEL_ECALL_PARAM, RTG_DAT, RTG_RERT, TDM_MEM, MAPUPDATE_DAT |
-| ASCII tag not at offset 0 | 2 | RTP_RCD (`+0x08`), REM_AREA (`+0x0c`) |
-| `0x1673` record head (Radio family) | 4 | RadioSirius, RadioDB1, RadioDB2, RadioUDCtrl |
-| UTF-16 head | 4 | TEL_MSG_SET, TEL_CALLLIST, LOC_DAT, LOC_DAT2 |
-| date-stamp head | 1 | ADB_SYS |
-| blank / never-written constant | 6 | LDM_DAT, HWM_DAT, TVDB2 (`FF`), TVDB1 (`00`), PDM_DAT (`FF` head), UI_HMI_CPM / TEL_SystemParam (zero head) |
-| opaque binary | rest | UI_Radio, RTP_RWI, UI_TV, AVP_ResumeInfo |
+| `UI_BACKUP_DATA` envelope (`+0x00`) | 9 | UI_COM_SECURE_USERDATA, UI_COM_SECURE_SYSTEMDATA, UI_HMI_UDATA, UI_HMI, UI_HMI_SECURE, UI_HMI_LOCAL_CONFIG, UI_BT_SECURE, UI_NAVI_SECURE, UI_DTS_PARAM |
+| own ASCII tag at `+0x00` | 7 | VCPUEventLog_000 (`VCPUEvLogV100`), UI_Diag_000 (`UI_DiagV101`), TEL_SCALL_DIAG_PARAM / TEL_SCALL_PARAM (`E004.2_<date>`), RTG_DAT (`RTG_DAT`), RTG_RERT (`RERT0001`), MAPUPDATE_DAT (`MapUpdateP_v1.02`) |
+| own ASCII tag at `+0x04`…`+0x11` | 6 | TDM_MEM `+0x04` (`TDM_BK_0.15`), RTP_RCD `+0x08` (`RTP_RCD`), REM_AREA `+0x0C` (`REM_AREA…`), LOC_DAT / LOC_DAT2 `+0x10` (`AF.<name>.00.00`), RTP_RWI `+0x11` (`HNV360_AA76`) |
+| `0x1673` LE record head (Radio family) | 4 | RadioSirius, RadioDB1, RadioDB2, RadioUDCtrl |
+| ASCII 8-digit date head | 1 | ADB_SYS |
+| UTF-16LE-shaped head (non-zero `+0x00`, zero odd bytes) | 1 | TEL_CALLLIST |
+| constant fill (exactly one byte value) | 3 | LDM_DAT, HWM_DAT, TVDB2 — all `FF` |
+| near-constant (≥ 75 % one filler byte), no head structure | 6 | UI_HMI_CPM (75.0 % `00`, last 0x400 `FF`), PDM_DAT (81.6 % `FF`), TEL_SystemParam (92.8 % `FF`), UI_TV (96.1 % `FF`), TEL_ECALL_PARAM (98.4 % `00`), TVDB1 (99.6 % `FF`, first 150 B `00`) |
+| opaque binary | 3 | UI_Radio, TEL_MSG_SET, AVP_ResumeInfo |
 
-Blank keys verify byte-for-byte as constants, which proves the raw device and the library agree on erased
-data — the library does **not** invent a zero-fill for erased blocks it never wrote (`FF` stays `FF`).
+Rule used (so the table is reproducible): constant → `UI_BACKUP_DATA` → `73 16` head → ASCII tag at `+0x00`
+→ 8-digit date → ASCII tag inside the first 0x20 → UTF-16LE-shaped head (requires a non-zero `+0x00`, which
+is why zero-filled blobs are *not* counted as UTF-16 here) → ≥ 75 % single byte → opaque. Counts sum to 40.
+
+The 3 constant-`FF` keys verify byte-for-byte as constants, which proves the raw device and the library
+agree on erased data — the library does **not** invent a zero-fill for erased blocks it never wrote
+(`FF` stays `FF`), see also §11 of the near-constant keys: their filler starts where the written record
+ends (`PDM_DAT` first non-`FF` at `0x230`, `UI_HMI_CPM` first non-`00` at `0xC00`).
 
 ---
 
@@ -263,42 +298,73 @@ table entry; no orphan envelopes). PROVEN layout:
 +0x00  char[16]  "UI_BACKUP_DATA", NUL padded (+0x0E/+0x0F are always 00)
 +0x10  u32 LE    0x00000020                          -- same value in all 14 instances
 +0x14  u16[]     store path, UTF-16LE, NUL-NUL terminated (3..15 UTF-16 chars observed)
-+..    zero padding
-+0x34  or +0x200   first non-zero payload byte       -- two variants, see below
++..    zero padding up to the payload start
++0x34  or +0x414 payload start                       -- two variants, see the table
 ```
+
+`first payload` = first non-zero byte after the path terminator. Measured, all 14 instances:
 
 | instance | area | path chars | terminator | first payload byte |
 |---|---|---|---|---|
-| 0xf0800 UI_COM_SECURE_USERDATA | 5 | 15 | 0x32 | 0x200 |
-| 0x105000 UI_COM_SECURE_SYSTEMDATA | 5 | 15 | 0x32 | 0x200 |
+| 0xf0800 UI_COM_SECURE_USERDATA | 5 | 15 | 0x32 | 0x415 |
+| 0x105000 UI_COM_SECURE_SYSTEMDATA | 5 | 15 | 0x32 | 0x414 |
 | 0x130800 UI_HMI_UDATA | 8 | 3 | 0x1a | 0x34 |
 | 0x151000 UI_HMI | 9 | 3 | 0x1a | 0x34 |
 | 0x160800 UI_HMI_SECURE | 10 | 3 | 0x1a | 0x34 |
 | 0x171000 UI_HMI_LOCAL_CONFIG | 11 | 3 | 0x1a | 0x34 |
 | 0x1d2000 UI_BT_SECURE | 13 | 8 | 0x24 | 0x34 |
 | 0x292000 UI_NAVI_SECURE | 22 | 7 | 0x22 | 0x34 |
-| 0x3a0800 UI_DTS_PARAM | 27 | 3 | 0x1a | 0x200 |
-| 0x4c0800 UI_WLAN_SECURE | 33 | 4 | 0x1c | 0x200 |
-| 0x4e2000 QT_Arbiter_ResumeInfo | 35 | 9 | 0x26 | 0x200 |
+| 0x3a0800 UI_DTS_PARAM | 27 | 3 | 0x1a | 0x414 |
+| 0x4c0800 UI_WLAN_SECURE | 33 | 4 | 0x1c | 0x414 |
+| 0x4e2000 QT_Arbiter_ResumeInfo | 35 | 9 | 0x26 | 0x414 |
 | 0x679000 UI_NAVI_SECURE3 | 39 | 7 | 0x22 | 0x34 |
-| 0x830800 UI_CARPLAY | 59 | 4 | 0x1c | 0x200 |
-| 0xa80800 UI_ANDROIDAUTO | 64 | 11 | 0x2a | 0x200 |
+| 0x830800 UI_CARPLAY | 59 | 4 | 0x1c | 0x414 |
+| 0xa80800 UI_ANDROIDAUTO | 64 | 11 | 0x2a | 0x414 |
 
-**PROVEN:** magic, the `0x20` constant at `+0x10`, the UTF-16LE path position, absence of any CRC/size in
-the envelope, payload is whatever follows up to `GetKeySize`.
+**PROVEN:** magic, the `0x20` constant at `+0x10`, the UTF-16LE path position, the two payload-start
+variants (`+0x34` for 7 instances, `+0x414`/`+0x415` for 7), and the **absence of any size or CRC field** in
+the envelope (§8 measures this, it is not an assumption).
 **INFERRED (not proven):** `+0x10` is a header/version constant rather than a length — a length reading is
-contradicted by paths that run past `0x20`. The two padding variants (`0x34` vs `0x200`) look like two
-store-path buffer sizes; nothing in the envelope marks which variant a key uses, and it does not correlate
-with area, size or write time. Resolving this needs Track A's decoded table or `GetKeyInfo` semantics.
+contradicted by paths that run past `0x20`. The two padding variants look like two header generations rather
+than two path buffers: nothing in the envelope marks which one a key uses, and it does not correlate with
+area, size, path length or write time (`UI_HMI_UDATA` and `UI_COM_SECURE_USERDATA` share an area-adjacent role
+but sit in different variants). Resolving it needs the vendor writer code or `GetKeyInfo` semantics.
 
 ---
 
-## 8. Envelope vs storage: where the length comes from
+## 8. Envelope vs storage: where the length comes from (measured, not assumed)
 
-The 0x80-byte entry holds no size field, and the envelope holds no size field either. The only length
-authorities are (a) `NBackupData::GetKeySize` on the device and (b) the extent length (`blocklist` count ×
-R) as an upper bound. This is why the embedded manifest in the extractor carries sizes, and why the 26
-un-enumerated keys are exported as extent-sized with `size_source = "extent-upper-bound"`.
+Three measurements, all from QX:
+
+1. **No u32 anywhere in any key blob equals the recorded logical size.** Scanned every 4-byte-aligned
+   offset of all 40 captured blobs: **0/40** contain their own size (`0x4000` for `UI_HMI`, `0x14000` for
+   `UI_COM_SECURE_USERDATA`, …). Also tested per key: big-endian, size-in-blocks, and `size - header` —
+   no hits in the first `0x60` bytes either.
+2. **The table extent is not the size either.** For 9 keys `blocks*R > size` (`TEL_MSG_SET` 401408 vs
+   399360, `UI_NAVI_SECURE` 24576 vs 22528, `REM_AREA` 106496 vs 102400, `RTG_DAT`/`RTG_RERT`/`RTP_RCD`/
+   `PDM_DAT` 8192 vs 4096, `LOC_DAT2` 8192 vs 1024, `HWM_DAT` 8192 vs 1024), and the media *beyond*
+   `size` inside that extent is **all `0xFF`** (verified byte by byte, 9/9) — i.e. unallocated/never
+   written, not "the rest of the key".
+3. **`GetKeySize` is larger than the written record.** Inside the recorded region the data often stops
+   early (`LOC_DAT2`: last non-`FF` at 560 of 1024; `UI_HMI_CPM`: last non-`00` at 0xC00 of 0x1000;
+   `TEL_SystemParam`: 50 of 1024), so the returned length is not a content-derived length either.
+
+**Conclusion:** the length that `NBackupData::GetKeySize` returns is a per-key constant that lives in the
+writer/library (a product-side key registry), not in NOR. The only length evidence at rest is the block
+extent, which is an **upper bound**. Two consequences:
+
+* the extractor's embedded manifest (or `--manifest-from <inventory.json>`) is what supplies sizes, and the
+  26 un-enumerated keys are exported extent-sized (`size_source = "extent-upper-bound"`);
+* for those 26 keys the table gives a hard upper bound and §5's "data ends by" column gives the empirical
+  one, which for 12 of them is far below the extent — good enough to read the records, not good enough to
+  reproduce a crc. Exact sizes need `GetKeySize` on the carrier (raise `BK_BLOB_MAX`/`BK_MAX_AREAS`, §5).
+
+Also measured and **negative**, because it is the tempting guess: the u32 at `+0x414` of the
+`UI_BACKUP_DATA` envelope (values `0x0`…`0x1FBD4`, constant across all three sessions) is **not** a used
+length — e.g. `UI_HMI_UDATA` reports `0x200` for a 96256-byte key and `UI_HMI` reports `0x218` for 16384.
+No checksum field was found either: `crc32`/`adler32`/`sum32` (and their negations) over every
+header-boundary range from `{0,4,8,0x10,0x14,0x20,0x28,0x40,0x100,0x400,0x414,0x500}` to
+`{end, end-4}`, with the candidate slot zeroed, produced no non-trivial match on any key ≥ 0x600 bytes.
 
 ---
 
@@ -421,7 +487,7 @@ non-maximal pattern (it also accepted `I`/`O` and matched inside longer tokens) 
 for `ADB_SYS` (date-stamp head) and the three `E004.2_<date>` heads; `UI_Diag_000 +0xd4` and
 `SDM_WAY +0x4` are 8-digit runs whose date semantics were not individually confirmed.
 
-**(e) id-like tokens — 39 hits in 14 keys:**
+**(e) id-like tokens — 39 hits in 13 keys:**
 
 | key | hits | first blob offsets |
 |---|---|---|
@@ -448,7 +514,7 @@ VIN syntax, but they are the largest unlabelled identifier-shaped objects in the
 **Bottom line for project policy.** With §5 (26 further keys readable, incl. user profiles in area 31 and
 CarPlay / Android Auto pairing in areas 59/64) and §9 (no encryption at rest), a stick copy of `DRF1:` is a
 **cleartext PII copy**: confirmed telephone numbers in `TEL_CALLLIST` and `UI_HMI_UDATA`, plus account/device
-identifier-shaped tokens in 14 keys. No VIN was found in this session, but absence here is not a property of
+identifier-shaped tokens in 13 keys. No VIN was found in this session, but absence here is not a property of
 the format — the format carries whatever the vehicles write, so the redaction/consent gates must stay.
 
 
@@ -463,10 +529,14 @@ python tools/backup_keys_extract.py <nor_drf1.bin> <outdir> [--list keys.txt]
                                     [--mutate-at <hexoff>] [--quiet]
 ```
 
-* **Discovery is 100 % content-driven**: area geometry from the erase-sector descriptors, key locations from
-  the in-image `SPA+_BKUPTBL` entries (name + blocklist + checksum). It never reads the capture's
-  `nor_bak_*.bin` files unless `--capture` is given, and it never imports Track A's
-  `tools/nor_table_decode.py`.
+* Discovery is **100 % content-driven**: area geometry comes from the erase-sector descriptors and key
+  locations from the in-image `SPA+_BKUPTBL` entries (name + blocklist + checksum) — the tool is already
+  table-driven, it does not search for blob bytes to find keys. It reads the capture's `nor_bak_*.bin`
+  files only when `--capture` is given, and it does not import Track A's `tools/nor_table_decode.py`
+  (verified: its only imports are `argparse, json, math, os, re, sys, zlib`), so the two independent
+  decodes of the same media stay separate evidence. They agree: same 170/192 live sectors, same 66 areas /
+  66 key entries, same `37/40` (QX), `38/40` (QW) and `34/40` paired (QV) — see
+  `docs/analysis_nor_bkuptbl_20261226.md` §10.
 * Sizes/CRCs for self-verification come from the embedded 40-key manifest (mirrored from QX
   `inventory.json`), or from `--manifest-from <inventory.json>` to verify another session. Keys found in
   the image but absent from the manifest are exported and flagged `UNVERIFIED`.
@@ -474,8 +544,11 @@ python tools/backup_keys_extract.py <nor_drf1.bin> <outdir> [--list keys.txt]
   differing-byte count and first divergence), `UNVERIFIED`, `NO_TABLE_ENTRY`.
 * Writes `<area>_<slot>_<name>.bin` plus `extract_report.json` (offsets, spans, crcs, entropy, PII-token
   offsets, header class). Refuses to write inside a capture directory. Prints no payload bytes.
-* `--help` states that production use will switch to the table-driven path once Track A's decoder lands,
-  and that STALE is a capture-ordering artefact rather than a decode failure.
+* `--help` records the two honest limits: STALE is a capture-ordering artefact, not a decode failure; and
+  sizes are not stored on the media (§8), so they are carried by the manifest / `--manifest-from`.
+  Track A's decoder (`tools/nor_table_decode.py`, `docs/analysis_nor_bkuptbl_20261226.md`) has since
+  landed and reproduces the same geometry and the same 37–38/40 from a separate implementation; this tool
+  still does not import it, on purpose.
 
 Measured verification (this run):
 
@@ -499,15 +572,19 @@ Negative control: `--mutate-at 0x151400` (one bit inside `UI_HMI`'s extent) drop
 
 1. **Exact size of the 26 un-enumerated keys** — needs `GetKeySize` on-carrier (i.e. raising `BK_BLOB_MAX`
    / `BK_MAX_AREAS`), or a size field elsewhere in the SPA table that Track A's decode may reveal.
-2. **Envelope `+0x10` semantics and the `0x34` vs `0x200` padding variants** (§7) — two store-path buffer
-   sizes are suspected; the discriminator is not in the envelope.
+2. **Envelope `+0x10` semantics and the two payload-start variants (`+0x34` vs `+0x414`)** (§7) — the
+   discriminator is not recorded in the envelope; needs the vendor writer or `GetKeyInfo` semantics.
 3. **Block allocator policy** — nothing records which extents are free, how rewrites choose blocks, or what
    `BKUP03`-marked table pages add; only "contiguous extent + checksum" is proven.
 4. **29 key-less areas** (1, 3, 6, 19, 36, 37, 38, 40…56, 60, 61, 62, 63, 65) have a valid descriptor and a
    valid `SPA+_BKUPTBL` page whose entry list is empty. Three of them are big (area 38 = 17 sectors,
    area 63 = 31, area 62 = 3), so they are not just unused slots: either they are reserved for future keys,
    or their content is addressed outside the key table. Untested.
-5. **`blocklist` is u8** → block index wraps past 256. With `R = 0x400` a 22-sector area would already
-   exceed it; either such areas cannot exist or the index has an extension that is unproven here.
+5. **`blocklist` is u8 — measured sufficient here, limit unproven in general.** Largest per-area block
+   capacity in QX is 120 blocks (area 57, 8 sectors, R=`0x1000`) and the largest block number actually
+   used is 106 (`RDM_LRN`), so the 8-bit index never binds on this vehicle. Note the large key-less areas
+   all use the widest block size (38, 62, 63 → R=`0x8000`, capacity 17/3/31), which is consistent with the
+   allocator keeping `nsect * (0x10000/R - 1) ≤ 255` by choosing R. That rule is a plausible design intent,
+   **not** a proven invariant — it needs a second vehicle/product to test.
 6. **Stale-key recovery** — dumping `DRF1:` twice (before/after the key walk) is the proposed fix and needs
    one carrier session to confirm that the post-walk image closes the 2–3 key gap.

@@ -17,7 +17,8 @@ docs/analysis_backup_keys_format_20261226.md for the evidence)
          +0x03 u8[5] = FF, +0x08 u8[12] = 00                                 PROVEN 170/170
          +0x14 u32 LE  reserved bytes R per sector = (area_slots + 1) * 0x80 PROVEN 64/64 areas
          +0x18 char[6] "Flash\\0"                                             PROVEN 170/170
-         +0x1e u8  sectors left in area after this one                       PROVEN 170/170
+         +0x1e u8  descriptor checksum = (-sum(+0x00..+0x1d)) & 0xFF         PROVEN 170/170
+         +0x1f u8  0xC0 = 192, the device's erase-sector count               PROVEN 170/170
      Sectors with an all-FF tail are erased (QX: 170 used, 0xAA..0xBF erased).
 
   2. Area logical space - per sector the usable window is [0, 0x10000 - R); the windows of
@@ -384,11 +385,11 @@ notes
   descriptors and key locations from the in-image 'SPA+_BKUPTBL' key entries.  The embedded
   manifest only supplies expected sizes and CRCs for self-verification.
 
-  IN PRODUCTION THIS TOOL WILL BECOME TABLE-DRIVEN: once Track A's SPA+_BKUPTBL decoder
-  (tools/nor_table_decode.py) has landed, sizes/block-maps should be taken from the decoded
-  table and this tool's content search reduced to a verification step.  It is kept
-  standalone on purpose today (no import of Track A code) so that the empirical key map
-  stays independent evidence.
+  The tool is TABLE-DRIVEN: areas, geometry, key names, block lists and the checksum all come from the
+  image itself (erase-sector descriptors + 'SPA+_BKUPTBL' rows), so no content search is needed to locate
+  a key.  Track A's decoder (tools/nor_table_decode.py) landed independently and agrees on the geometry
+  and on 37-38/40; this tool deliberately does NOT import it, so the empirical key map stays separate
+  evidence.  Sizes are not stored on the media, so they come from the manifest / --manifest-from.
 
   STALE means the image is older than the library read for that key (lazy flash flush +
   dump-before-keywalk ordering); the differing-byte count is reported instead of pretending
