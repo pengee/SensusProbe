@@ -681,6 +681,19 @@ static void test_cfg_parser(void)
           "cfg: unknown probe value recorded (M1)");
     cfg_mirror("probe=100,200,300\r\n", rd, &level, &nor, &tailscan, grab, &reset, probe);
     CHECK(tailscan == 0 && strcmp(probe, "lba 3") == 0, "cfg: probe LBA list counted");
+
+    /* GOLDEN fixture = the FINAL-trip cfg staged on the stick 2026-12-27
+     * (bytes byte-verified against F:/SensusProbe-cfg.txt): 4 lines CRLF,
+     * 7-entry LBA list, forced-grab '!' (opaque spec chars), no trailing ws */
+    cfg_mirror("rd=DSK0_\r\n"
+               "probe=10747904,10846208,10944512,11337728,11804672,11829248,11927552\r\n"
+               "nor=1\r\n"
+               "grab=!\\SD2\\APL\\flashlite4_arm.dll\r\n",
+               rd, &level, &nor, &tailscan, grab, &reset, probe);
+    CHECK(strcmp(rd, "DSK0") == 0 && nor == 1 && tailscan == 0
+          && strcmp(probe, "lba 7") == 0
+          && strcmp(grab, "!\\SD2\\APL\\flashlite4_arm.dll") == 0,
+          "cfg: golden final-trip file parses fully");
 }
 
 int main(void)
