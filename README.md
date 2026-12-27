@@ -21,15 +21,20 @@ constants hand-off is **[`docs/handoff_32_constants.md`](docs/handoff_32_constan
 2. Report + blobs auto-export to USB: `sensusprobe-<stamp>/`
    (`inventory.txt/.json`, blobs, `manifest.json`, `DONE.txt`) — every file
    CRC-verified by reopen after copy.
-3. **Capture picker** (M3): target rows, all pre-checked — NOR region (DRF1,
-   device-sized 12 MiB), eMMC user area (6560 MiB → `emmc-000..025.bin`
-   256 MiB parts), SWDL tail regions, backup keys, forensics. Capture **never
-   auto-starts**: START is a deliberate tap. Output `capture-<stamp>/` is
-   sls13n-compatible (`nor-full.bin` + parts + `capture.txt` integrity catalog,
-   marker published last, second-pass verify); validate any set with
+3. **Capture picker** (M3): all five rows visible at once (QZ — no scrolling),
+   every servable row pre-checked; unservable rows stay visibly off and reject
+   taps. Rows: NOR region (DRF1, device-sized 12 MiB), eMMC user area
+   (6560 MiB → `emmc-000..025.bin` 256 MiB parts), SWDL tail (byte-subset of
+   eMMC — auto-unchecks at START when eMMC is checked), backup keys (checking
+   it IS the harvest consent — the key-walk runs at START if the census
+   didn't), forensics. Capture **never auto-starts**: START is a deliberate
+   tap. Output `capture-<stamp>/` is sls13n-compatible (`nor-full.bin` +
+   parts + `capture.txt` integrity catalog, marker published last, second-pass
+   verify; unreadable media sectors are zero-filled and counted — see
+   doctrine); validate any set with
    `tools/m3_parity_check.py <dir> --profile sls13n --sectors 13434880 --nor-bytes 12582912`.
-4. `cap=auto` / `cap=off` cfg keys bypass or hide the picker; every touch event
-   is logged (`INPUT ...`) as field evidence of the tile input model.
+4. Every touch event is logged (`INPUT ...`) as field evidence of the tile
+   input model; ignored taps log too.
 
 ## Build (WEC7 ARM via Platform Builder toolset + Qt 5.1.0 headers)
 
@@ -75,17 +80,22 @@ Desktop MSVC + **ASAN** build of the pure cores (buffers, report, cfg parser
 mirror, picker model, cap32 format engine) — includes golden fixtures of real
 field files, byte-exact catalog grammar, and mutation/negative locks.
 
-## Config file — `\UH10\SensusProbe-cfg.txt` (ANSI, `key=value`, CRLF, < 2 KiB)
+## Config file (expert lane) — `\UH10\SensusProbe-cfg.txt` (ANSI, `key=value`, CRLF, < 2 KiB)
+
+**The field flow needs NO config file** — a bare stick plus picker taps covers
+inventory, keys, forensics and capture. The cfg is the *admin lane*: diagnostics,
+replays, and crash-ladder surgery. Every key below is optional; unknown keys are
+ignored (fail-visible in the log).
 
 | Key | Effect |
 |---|---|
 | `rd=<STORENAME>` | RAW-PASS opt-in: SG_REQ reads of that store (human gate; never automatic) |
 | `probe=<lba[,...]` / `probe=tailscan` | 4 KiB header pulls at LBAs / deterministic tail scan |
-| `nor=1` | OPTIONAL since QZ: harvests the NOR lanes (DRF1/DRF2 + `NStorageLib` key-walk + FMD/FTD record) already during the **census**, so the inventory carries the `nor.*` section. Without it the same lanes run **on demand at picker START** — the checked KEYS row + START tap is the consent; a bare stick is enough for the full field flow. |
+| `nor=1` | Run the NOR lanes during the **census** instead of on demand at picker START (same consent, earlier; inventory gains the `nor.*` section). Optional since QZ. |
 | `grab=<path[,path]>` | forensics copy list; `!` prefix = per-file PII-consent (offset-only echo) |
 | `grab_ids=1` | allow copies containing ID-shaped tokens (default blocked) |
 | `cap=auto` / `cap=off` | capture lane: run all targets without picker / hide picker |
-| `level=N` `nostore=1` `skip=NAME` `autoguard=0` `auto=0` `reset=1` | store-census ladder controls (learned-skip machinery; `reset` wipes) |
+| `level=N` `nostore=1` `skip=NAME` `autoguard=0` `auto=0` `reset=1` | store-census crash-ladder controls (learned-skip machinery; `reset` wipes the state file) |
 
 ## Safety doctrine (enforced by construction — do not loosen)
 

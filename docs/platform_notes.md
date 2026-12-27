@@ -139,9 +139,11 @@ duplicated: `analysis_nor_bkuptbl_20261226`,
   error 9 `ERROR_INVALID_BLOCK` while the same request on the USB stick and
   RAM disk returned valid MBRs; page alignment does not raise the ceiling.
   Capture must ladder: whole request → halve → per-sector retries → zero-fill
-  + count (never abort on the protected front-gap sectors) `[field: QR]`. A
-  full 6560 MiB dump at 4-sector chunks runs 15–40 min with the tile open
-  (third-party datapoint).
+  + count (never abort on the protected front-gap sectors) `[field: QR; zone's
+  existence CONFIRMED by QY — deterministic 1017 sectors, zone start
+  LBA % 512 == 7, inside the E6 hole [0..34816) — and the capture lane's
+  skip-continue-with-liveness-probe implemented in QZ]`. A full 6560 MiB dump
+  at 4-sector chunks runs 15–40 min with the tile open (third-party datapoint).
 - **Forbidden opcodes**: mmc.dll's CMD6 SWITCH ioctl (device type 4,
   function 0) programs EXT_CSD partitioning **one time** — never touch. ATA
   SECURITY: UNLOCK (0xF2) only, never DISABLE/ERASE; ~5 wrong tries

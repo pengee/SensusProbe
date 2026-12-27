@@ -183,14 +183,25 @@ offline — consent discipline identical to the §1 key walk. Not yet implemente
   (locked image → misleading "data could not be read").
 - RTC ≈ PC+8 h; correlate runs by tick + `run_id`, not wall clock.
 - Store-handle doctrine (never generic file APIs) is THE crash cause — see §1.
+- **Vendor read-protect zone near eMMC LBA 0** (CONFIRMED 2026-12-27, two
+  independent sources): single-sector `IOCTL_DISK_READ` fails for a run of
+  sectors starting just above LBA 0 (ours: zone start LBA % 512 == 7, first
+  chunk zero-fills 505 sectors then a whole all-bad window; third-party
+  dumper: ~16386 sectors ≈ 8 MiB). Not a bug in the primitive — plan for it:
+  zero-fill + count + a liveness probe past the window (SensusProbe QZ
+  policy); an abort-on-first-all-bad reader dies inside it.
 
 ## 8. Output format & restore
 
-Capture output format to be sls13n-compatible (byte spec + deviation list:
+Capture output format is sls13n-compatible (byte spec + deviation list:
 `docs/m3_format_parity_20261226.md`); validator `tools/m3_parity_check.py`.
-Our QX export passes our own profile; fails theirs at `capture.txt` by design
-until M3 ships. `emmc.txt` sidecar field semantics = DERIVED-UNV — community:
-one real 3.0 `capture.txt`+`emmc.txt` pair settles it (open question).
+M3 shipped with QY (picker + cap32): `capture-<stamp>/` sessions carry
+`nor-full.bin` device-sized (12,582,912 B — NOT 3.0's 8 MiB constant, keys
+live above it) plus `emmc-000..025.bin` parts, `capture.txt` last. Field state
+of the eMMC half: QY aborted in the §7 read-protect zone; QZ zero-fill-continues
+through it (first complete eMMC capture = pending flash + trip). `emmc.txt`
+sidecar = DERIVED-UNV, emit-off; community: one real 3.0 `capture.txt`+
+`emmc.txt` pair settles it (open question #1).
 
 ## 9. Open questions for the community
 

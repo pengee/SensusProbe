@@ -35,7 +35,8 @@ src/
                   cfg parsing (incl. cap=).
   spstate.c/.h    state.txt persistence: learned skips, strikes, pending markers
                   (store-less NorStep/Cap32 exemption classes).
-  nor.c           consented NOR lanes (cfg nor=1): DRF1/DRF2 census,
+  nor.c           consented NOR lanes (cfg nor=1 census door, or picker
+                  KEYS+START on-demand door — both call step_nor_run): DRF1/DRF2 census,
                   NStorageLib BackupData key-walk (closed read-side allowlist;
                   destructive verbs banned at code-comment level), FMD/FTD record.
   logsieve.c      PII sieve for every echoed head/copied file.
@@ -53,15 +54,18 @@ tools/            build_vbf.py vbf_validate.py make_manifest.py make_icons.py
 
 Threading: UI never blocks; the worker parks (100 ms) waiting for picker taps;
 capture runs on the same worker. All raw eMMC I/O = `IOCTL_DISK_READ` SG_REQ
-(4-sector chunked, single-sector retries, counted zero-fill, dead-range abort);
-NOR = device-manager `ReadFile` paging (not a store handle).
+(4-sector chunked, single-sector retries, counted zero-fill; an all-bad window
+is liveness-probed past-the-zone and SKIPPED, not fatal — only a device silent
+at both probes aborts, QZ); NOR = device-manager `ReadFile` paging (not a
+store handle).
 
 ## 3. Runtime flow
 
 ```
 open tile -> 12 scan steps -> inventory export (sensusprobe-<stamp>/)
-        -> picker (5 rows, all pre-checked; free-space auto-uncheck; eMMC-subsumed
-           tail row auto-unchecks at START, visibly)
+        -> picker (5 rows all visible, servable rows pre-checked, KEYS row =
+           harvest consent, free-space auto-uncheck; eMMC-subsumed tail row
+           auto-unchecks at START, visibly)
         -> START -> capture-<stamp>/ (sls13n closed set, capture.txt LAST only for
                    complete sets) [+ keys/forensics -> sensusprobe folder]
         -> DONE + safe-eject hint
@@ -89,8 +93,9 @@ cfg `cap=auto` (no wait) / `cap=off` (hide). Capture never auto-starts.
    and store-handle generic file APIs banned by construction.
 2. Static imports = 5 DLLs, verified on the binary; header-inlined imports
    checked too.
-3. Consent gates: `rd=`, `nor=1`, `grab` (+`!` PII consent), picker START;
-   consented long ops carry pending markers with the ring-blame exemption.
+3. Consent gates: `rd=`, picker KEYS row + START (or cfg `nor=1` census-timed),
+   `grab` (+`!` PII consent), picker START (bulk capture); consented long ops
+   carry pending markers with the ring-blame exemption.
 4. PII: nothing ID-shaped leaves in reports; NOR keys = personal data
    (cleartext phone numbers); stick-private classes never committed.
 5. Every build: fresh version letter, reconfigure with `-DSPROBE_SW_VERSION=`,
