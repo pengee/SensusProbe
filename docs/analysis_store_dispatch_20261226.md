@@ -57,14 +57,14 @@ exactly what a store-lock teardown cascade predicts.
 
 ## 3. Retractions (the record demands these)
 
-- `field_findings_QJ.md`: "DSK-interface raw reads dead at EVERY angle" —
+- `platform_notes.md`: "DSK-interface raw reads dead at EVERY angle" —
   **RETRACTED.** The desktop-era IOCTL codes used there (`IOCTL_STORAGE_CHECK_VERIFY`
   0x2D0200, `IOCTL_DISK_IS_WRITABLE` 0x070024, vendor shapes) were never codes
   these CE-native objects speak; **0x57 = ERROR_INVALID_FUNCTION ("never heard
   of that code") ≠ lockdown.** The `NO_BUFFERING`/write-capable "empty reads,
   err 0" on volume-stream handles were also the wrong probe for CE block
   devices.
-- `field_findings_QK.md`: "no user-mode path yields eMMC bytes / 3.2 lockdown /
+- `platform_notes.md`: "no user-mode path yields eMMC bytes / 3.2 lockdown /
   async kernel-corruption grenade" — **RETRACTED.** The only primitive that
   was ever the *right* one, `DeviceIoControl(hStore, IOCTL_DISK_READ, SG_REQ)`,
   **has never been called** until QM. "Security gate" theories (including

@@ -37,7 +37,7 @@ is feasible (details `[A][B]`).
 
 | # | 3.0 constant | 3.2 equivalent | class |
 |---|---|---|---|
-| N1 | `GetUserKData(12) == 0x400002` | **`0x158700a2`** (CE 7.0 build **2824**) — value differs ⇒ SF gate fails as predicted | measured (`osinfo.getuserkdata_12`) |
+| N1 | `GetUserKData(12) == 0x400002` | **not gate-able on 3.2**: reads 11 distinct values across 11 sessions (`0x0a6f02fa`..`0x196f0222`) — it is the per-process syshandle word (`kfuncs.h:370-378`), not the build word. Stable identity replacement: GetVersionEx build **2824** | measured ×11 |
 | N2 | `GetModuleHandleW("DRF.dll")` | `DRF.dll` present `\Windows` 61,440 B 2020-01-09; **stub-class file** (`CreateFile` 0x02, DEVICE attr) but `LOAD_LIBRARY_AS_DATAFILE` succeeds — loader can open what apps can't | measured |
 | N3 | identity `DRF1:` / `Drivers\BuiltIn\DRF` | `DRF1:` exists and READS; `DRF2:` open fails `0x37` (ERROR_SHARING) permanently — holder never releases (factory SWDL bank owner candidate); `FTD1:` also `0x37`, `FMD1:` opens (honest `LastError 0`) | measured 3/3 sessions |
 | N4 | FNV-1a of `DRF_Read` first 64 B | **Not obtainable at file level** (driver images = device stubs). Replacement identity: path + size + timestamp above, or loader-as-datafile image read (open class, see §6) | doctrine change |
@@ -49,7 +49,7 @@ is feasible (details `[A][B]`).
 
 | # | 3.0 constant | 3.2 equivalent | class |
 |---|---|---|---|
-| E1 | `0x400002` | `0x158700a2` | measured |
+| E1 | `0x400002` | same as N1 — varies per run; gate on build 2824 instead | measured ×11 |
 | E2 | `twcache.dll` + `mmc.dll` loaded | both present `\Windows`: twcache 40,960 B, mmc 102,400 B (2020-01-09 timestamps, all DATAFILE-loadable) | measured |
 | E3 | pinned `DSK_IOControl` VAs `0xEF185AC8`/`0xEECDA6D4` | **n/a on 3.2** — cross-process module snapshot restricted, images stub-classified; drop VA pinning, use §1 primitives | doctrine change |
 | E4 | code/struct FNV hashes | same as N4 — not reachable at file level | doctrine change |
@@ -146,7 +146,9 @@ single-byte edits).
 Copy this block as the tool's gate (mirrors 3.0's philosophy, 3.2 values):
 
 ```
-GetUserKData(12)          == 0x158700a2        # CE 7.0 build 2824
+OS build (GetVersionEx)   == 2824              # stable across ALL 11 sessions
+# NOTE: do NOT gate on GetUserKData(12) - on 3.2 it is the per-process
+# syshandle word and differs every run (0x0a6f02fa..0x196f0222 observed).
 DSK0: sectors             == 13434880          # 6560 MiB, bytesPerSector 512
 DSK0: MBR sig             == 0x0000aa55        # MBR-only: LBA1 GPT header INVALID
 DSK0: MBR CRC32(0..512)   == 0x36C05A77

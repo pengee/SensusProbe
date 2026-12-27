@@ -55,7 +55,12 @@ parse; the remaining 22 (`0xAA..0xBF`) are all-`FF` (erased). The descriptors co
 | `+0x08` | u8[12] | always `00 × 12` | PROVEN 170/170 |
 | `+0x14` | u32 LE **R** — reserved bytes per sector | `{0x400, 0x800, 0x1000, 0x2000, 0x4000, 0x8000}` | PROVEN |
 | `+0x18` | char[6] | `"Flash\0"` | PROVEN 170/170 |
-| `+0x1E` | u8 | sectors that still follow this one inside the area (`nsect-1-index`) | PROVEN 170/170 |
+| `+0x1E` | u8 descriptor checksum | `== (-sum(+0x00..+0x1D)) & 0xFF` (two's complement of the byte sum; `sum(+0x00..+0x1F) & 0xFF == 0xC0`) | PROVEN 170/170 |
+| `+0x1F` | u8 | always `0xC0` = 192, the device's sector count | PROVEN 170/170 |
+
+`+0x1E` was first read as "sectors left in the area" (it happens to decrease by one per sector inside an
+area, and matches that rule on 4/170 sectors only); the checksum rule above is the one that holds 170/170,
+so the earlier reading is **retracted**.
 
 **Reserved-size rule (PROVEN, 64/64 areas that the library also reports):**
 
@@ -102,9 +107,14 @@ Validation (QX, computed with no reference to blob bytes):
 * blocklist length `== ceil(size/R)` — **40/40** sized keys;
 * extents are contiguous runs — **66/66**;
 * entry checksum — **66/66**;
-* predicted offset equals the offset found by an *independent* full-blob content search — **34/34**
-  non-degenerate keys (the 3 exceptions are constant-fill keys whose content matches thousands of
-  places, so content search cannot pin them; geometry pins them uniquely);
+* **content check that does not use the geometry**: the first non-filler 0x200 bytes of each captured blob
+  (`head needle`) occur in the image at exactly the predicted physical offset for **32/32** pinnable keys.
+  The only 3 misses are `ADB_SYS`, `LOC_DAT`, `LOC_DAT2` — exactly the 3 keys the crc gate calls `STALE`
+  (§11), and 5 keys (`LDM_DAT`, `HWM_DAT`, `TVDB2`, `TVDB1`, `UI_HMI_CPM`) contain only `00`/`FF` so content
+  search cannot pin them at all (geometry pins them uniquely);
+* whole-blob verbatim search is the **weaker** test and only finds **22/40** blobs, because 11 of the 40
+  extents cross a sector window and are therefore *not contiguous* in the image (§3 worked example) — this
+  is precisely the artefact behind the earlier "27 blobs locatable" note; that count is superseded;
 * predicted bytes hash to the recorded `ce_nor_k*_crc` for **37/40** keys (§13).
 
 Worked example — `TEL_MSG_SET` (area 4, 8 sectors `0x07..0x0E`, R=`0x2000`, N=7):
