@@ -74,17 +74,46 @@ range proof; padding policy past `fsize`; writer module unidentified
 (candidates: SWDL kernel itself, QSPI bootloader — `nor_drf1.bin` unmined, or
 PC-side download path). Full detail: `docs/analysis_swdl_frames_20261226.md`.
 
-## 4. NOR layout — `nor_drf1.bin` (12 MiB)
+## 4. NOR layout — `nor_drf1.bin` (12 MiB) — TABLE FULLY DECODED
 
-Head: `BKUP03` magic @0x00, `SPA+_BKUPTBL` @0x1A (captured in
-`ce_nor_drf1_head`). 64 areas, 40 populated keys (area/id/slot table =
-`ce_nor_*` records). At rest the keys are **plaintext** — verified:
-`TEL_SystemParam` etc. occur byte-exact in the raw image, older versions
-coexist (double-buffer), e.g. `UI_HMI` @0x151000 (prev head @0x130800).
+Full format: `docs/analysis_nor_bkuptbl_20261226.md`; tool:
+`tools/nor_table_decode.py <nor_drf1.bin> [--verify inventory.json]`.
+Verified: 0 structure violations ×3 sessions, geometry == car's
+`GetMaxKeyNum()` 64/64, 37/40 keys name+size+CRC-exact from the table
+(3 misses = capture-order live drift on actively-written keys), anchors
+`TEL_SystemParam@0x1F0400`, `UI_HMI@0x151000`, `UI_COM_SECURE_SYSTEMDATA@0x105000`
+predicted exactly. Summary:
 
-`[A] BKUPTBL table decode` — pending (area table, slot pointers, journal rules).
-`[B] full copy map + non-verbatim class` — pending: 24/40 keys verbatim,
-3 zero-filled, 13 (live/large class) need the table to explain storage.
+- **Sector descriptor**: 32 B at `sector_base + 0xFFE0` — sector index, area
+  id, sectors-in-area, block size, `"Flash\0"`, additive checksum @0x1E
+  (`-(sum[0x00..0x1D]) & 0xFF`), marker `0xC0`. Authority for area identity.
+- **Area header** at area base: `BKUP03` magic (37 areas on media), block
+  size + `nblk=66`, `SPA+_BKUPTBL` tag @0x1A, geometry self-check u16
+  `((0x7E+bs/0x100)<<8)|(0x70+nblk)` 37/37; constants `+0x18=1 +0x40=4
+  +0x44=1 +0x72="TP" +0x74=0xCCCEE705`.
+- **Key table** rows at `area_base + 0x80 + slot*0x80`: `name[32]` + u8
+  **block list** + `sum(blocks)&0xFF`. No size field (proven absence —
+  logical size comes from the blob's own header, see `[B]`).
+- **Block addressing (the crux)**: block numbers index USABLE blocks only —
+  `base + p*bs` for `p = 1..nblk-1`, **skipping the last `bs`-block of each
+  64 KiB sector** (the descriptor block). Naive linear addressing gives 24/40;
+  the rule gives 37/40.
+- **Keys are plaintext and FRAGMENTED** across their block lists (that's why
+  naive whole-blob byte search misses large keys). **No journal**: writes are
+  in-place erase-and-rewrite of the owning 64 KiB sector — all 66 rows, 37
+  headers and 170 descriptors byte-identical across 3 sessions; unclaimed
+  blocks (1721/2678) are fully erased. `0x130000`-class changed blocks in
+  session diffs are payload pages, not table rotation.
+- **Offline bonus: 66 key rows on media vs 40 dumped on-car** — our walk
+  capped at `BK_BLOB_MAX=40` (cut after area 29) and `BK_MAX_AREAS=64` missed
+  areas 64/65 (`UI_ANDROIDAUTO @ 0xA80800`). One raw DRF1 dump + this tool
+  extracts everything; restore-side constraints (§11 of the doc): rewrite
+  owning-sector descriptor checksums, recompute block lists — no table mirror
+  to update, no sequence numbers to fake.
+- 29 of 66 enumerated areas are zero-skeleton (no key table) — owner unknown
+  (open question).
+
+`[B]` envelope/header schema (blob-internal size/version/magic) — pending.
 
 ## 5. Fail-closed identity constants for a 3.2 capture tool
 
@@ -136,6 +165,7 @@ one real 3.0 `capture.txt`+`emmc.txt` pair settles it (open question).
 3. `DRF2:` holder identity (factory SWDL bank owner) — `IOCTL_STORAGE_*` query battery candidate.
 4. Do `NAVI/SHCORE/APPIMAGE*/SNAPSHOT*` regions use identical slot framing where they actually live?
 5. QSPI/QSPI-bootloader `nor_drf1.bin` mining — Boot Selector + possible frame writer.
+6. NOR table trivia: meaning of area-header `+0x72 "TP"` / `+0x74 0xCCCEE705`, and who owns the 29 zero-skeleton areas (does `GetAreaManager(64)` expose `UI_ANDROIDAUTO` on-car too?).
 
 ## Appendix — evidence index
 
