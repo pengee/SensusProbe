@@ -114,9 +114,15 @@ static int name_wanted(const WCHAR *name)
 }
 
 /* stat + maybe copy one candidate. forced: cfg grab= (PII gate still on
- * unless grab_ids=1; forced only bypasses the whitelist requirement) */
+ * unless grab_ids=1; forced only bypasses the whitelist requirement).
+ * consent (QX): the spec entry carried '!' - per-file operator consent to
+ * copy despite the PII sieve hitting (flashlite4_arm.dll field case QW:
+ * VIN-like pattern at 0x37FF7F inside an OEM binary). Export shape is
+ * strict: blob goes out stick-only, the hit OFFSET is the ONLY content
+ * fact echoed, and the magic field stays redacted (report hygiene holds -
+ * the global grab_ids=1 keeps its broader raw-echo semantics untouched). */
 static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
-                     FILETIME ft, int forced)
+                     FILETIME ft, int forced, int consent)
 {
     static int g_fg_attempt;   /* QN: unique key per RECORDED attempt, incl.
                                 * failures (old gi=grabbed+blocked made every
@@ -189,7 +195,7 @@ static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
     /* QM review: PII gate runs BEFORE any content echo - the magic field is
      * up to 12 bytes of file head and must never leak from a blocked file */
     hit = ls_id_hit((const char *)buf, (int)rd);
-    if (hit >= 0 && !sp_cfg_grab_ids()) {
+    if (hit >= 0 && !sp_cfg_grab_ids() && !consent) {
         kbuild(key, (int)sizeof(key), "g", gi, "_action");
         scpy(act, (int)sizeof(act), "blocked_pii@");
         { char nb[12]; u32s((unsigned)hit, nb); sapp(act, (int)sizeof(act), nb); }
@@ -203,7 +209,7 @@ static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
 
     ls_magic(buf, (int)rd, mag, (int)sizeof(mag));
     kbuild(key, (int)sizeof(key), "g", gi, "_magic");
-    rep_s(key, mag);
+    rep_s(key, (consent && !sp_cfg_grab_ids() && hit >= 0) ? "redacted" : mag);
 
     {   /* copy out: sys_<san>.bin (san = full path underscores) */
         char out[140], base[120];
@@ -213,7 +219,15 @@ static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
         sapp(out, (int)sizeof(out), rd < want ? ".trunc.bin" : ".bin");
         if (rep_add_file(g_report_dir, out, buf, rd)) {
             kbuild(key, (int)sizeof(key), "g", gi, "_action");
-            rep_s(key, rd < want ? "copied_truncated" : (rd < (DWORD)size ? "copied_truncated" : "copied"));
+            if (consent && !sp_cfg_grab_ids() && hit >= 0) {
+                /* QX: consented despite sieve hit - offset is the ONLY
+                 * content fact echoed; blob is sys_* stick-private */
+                scpy(act, (int)sizeof(act), "copied_forced@");
+                { char nb[12]; u32s((unsigned)hit, nb);
+                  sapp(act, (int)sizeof(act), nb); }
+                rep_s(key, act);
+            } else
+                rep_s(key, rd < want ? "copied_truncated" : (rd < (DWORD)size ? "copied_truncated" : "copied"));
             g_fg_grabbed++;
             g_fg_bytes += rd;
         } else {
@@ -325,7 +339,7 @@ static void scan_dir(const WCHAR *dirw, const char *sanbase, int depth, int ring
             sapp(san, (int)sizeof(san), nm);
             try_grab(pathw, san,
                      ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow,
-                     fd.ftLastWriteTime, 0);
+                     fd.ftLastWriteTime, 0, 0);
         }
     } while (FindNextFileW(h, &fd) && n < FG_LIST_CAP && g_fg_listed < FG_TOTAL_ENTRIES);
     FindClose(h);
@@ -399,13 +413,19 @@ static void cfg_grabs(void)
         WCHAR pw[280];
         WIN32_FIND_DATAW wf;
         HANDLE fh;
-        int j = 0;
+        int j = 0, consent = 0;
 
         while (*s == ',') s++;
         while (*s && *s != ',' && j < 255) item[j++] = *s++;
         item[j] = 0;
         if (j == 0) { while (*s && *s != ',') s++; continue; }
         g++;
+        if (item[0] == '!') {         /* QX per-file consent marker: copy even
+                                       * if the PII sieve hits (offset-only
+                                       * echo; see try_grab) */
+            consent = 1;
+            memmove(item, item + 1, strlen(item));
+        }
         {   /* CHAR -> WCHAR (cfg is ANSI) */
             int k;
             for (k = 0; item[k] && k < 279; k++) pw[k] = (WCHAR)(unsigned char)item[k];
@@ -424,7 +444,7 @@ static void cfg_grabs(void)
             }
             try_grab(pw, san,
                      ((ULONGLONG)wf.nFileSizeHigh << 32) | wf.nFileSizeLow,
-                     wf.ftLastWriteTime, 1);
+                     wf.ftLastWriteTime, 1, consent);
         } else {
             char key[24];
             kbuild(key, (int)sizeof(key), "cfggrab", g, "_missing");
