@@ -105,7 +105,7 @@ cfg `cap=auto` (no wait) / `cap=off` (hide). Capture never auto-starts.
 | M1.5 collector | superseded by `forensics.c` cfggrab (consented, capped, sieved) |
 | M2 constants hand-off | **content-complete** `docs/handoff_32_constants.md` (publishing = operator decision) |
 | M3 selective capture | engine + picker **implemented, host-verified**; field test = next explicit decision (recommended first trip: NOR-only, validate folder PC-side) |
-| Backlog candidates | drf1 dump AFTER key-walk (or twice) for 40/40 freshness; loader-as-datafile driver-image reads (N4/E4 class); per-session log filenames; cross-process device.exe images (new consent class); PC-side restore drill. ~~26 keys' logical sizes~~ settled 2026-12-27: no size field exists on media — registry-side value, offline bounds documented in `analysis_backup_keys_format` |
+| Backlog candidates | **nk.bin extraction chain** (post first eMMC-target run): add `--unpack` to `swdl_frame_validate.py` — full-slot `sum32` validation (settles open q #1), LZ4-decode, write decoded `nk` from current A/B banks of RAMIMAGE/RAMIMAGE2 (+ SWDL/SWDL2 updater kernels); drf1 dump AFTER key-walk (or twice) for 40/40 freshness; loader-as-datafile driver-image reads (N4/E4 class); per-session log filenames; cross-process device.exe images (new consent class); PC-side restore drill. ~~26 keys' logical sizes~~ settled 2026-12-27: no size field exists on media — registry-side value, offline bounds documented in `analysis_backup_keys_format` |
 
 ## 7. Open questions (forward-looking)
 
