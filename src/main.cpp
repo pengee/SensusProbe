@@ -227,7 +227,11 @@ static void PaintStatus(QPainter &painter, const QRect &tile)
      * verified-included) else file-count; secondary thin bar = current file */
     {
         int perm;
-        if (state == SP_ST_CAPTURE && g_probe_sperm > 0) perm = (int)g_probe_sperm;
+        if (state == 2) perm = 1000;  /* done = verified complete set -> bar
+                                       * FULL (field QZ: done screen showed a
+                                       * short stale-count bar; 29/29 lands in
+                                       * the same frame as the state flip) */
+        else if (state == SP_ST_CAPTURE && g_probe_sperm > 0) perm = (int)g_probe_sperm;
         else perm = total > 0 ? (int)((long long)(step > total ? total : step) * 1000 / total) : 0;
         QRect bar(24, y + 6, tile.width() - 48, 18);
         painter.setPen(QColor(70, 100, 130));
