@@ -23,11 +23,12 @@ def png_bytes(width: int, height: int, rgba_rows) -> bytes:
 
 
 def make_icon(size: int) -> bytes:
-    bg = (13, 27, 42, 255)        # navy #0D1B2A
     mid = (31, 58, 84, 255)       # lighter navy field
     fg = (231, 237, 245, 255)     # near-white
     ac = (96, 165, 250, 255)      # blue accent
-    rows = [[bg] * size for _ in range(size)]
+    # the canvas starts FULLY TRANSPARENT - the store checker measures the
+    # alpha, not the color: an opaque background is "0 clear" and fails.
+    rows = [[(0, 0, 0, 0)] * size for _ in range(size)]
     # store rule (SPAppstore check-conflicts): >=8% clear on every side -
     # it demanded 15 of 176, and size//14 gave 12 -> FAILED on tile.png.
     # 10% of canvas: 176->18, 84->8, 80->8.
