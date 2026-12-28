@@ -28,7 +28,10 @@ def make_icon(size: int) -> bytes:
     fg = (231, 237, 245, 255)     # near-white
     ac = (96, 165, 250, 255)      # blue accent
     rows = [[bg] * size for _ in range(size)]
-    pad = max(1, size // 14)
+    # store rule (SPAppstore check-conflicts): >=8% clear on every side -
+    # it demanded 15 of 176, and size//14 gave 12 -> FAILED on tile.png.
+    # 10% of canvas: 176->18, 84->8, 80->8.
+    pad = max(1, round(size * 0.10))
 
     def inside(x, y):
         return pad <= x < size - pad and pad <= y < size - pad
