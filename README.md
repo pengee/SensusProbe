@@ -5,34 +5,59 @@ Sensus IHU **3.2** — and a proven end-to-end template for building, packaging
 and fielding Qt homebrew packages on that head unit (PackageID `0x00000082`,
 PartNumber `00000082AA`, Lane B VBF + Lane A homebrew store).
 
-**Why it exists.** The community capture tools (`sensus-capture`, SDK-fork
-dumpers) hardcode IHU-3.0 identity gates and correctly refuse a 3.2 unit.
-SensusProbe measured the 3.2 reality end-to-end on real hardware; the completed
-constants hand-off is **[`docs/handoff_32_constants.md`](docs/handoff_32_constants.md)**
-— start there. Platform traps and survival facts:
+**M3 complete (2026-12-27):** first verified full IHU-3.2 capture on real
+hardware — `capture.txt published (complete set)`: device-sized NOR + the
+entire 6,560 MiB eMMC user area in 26 parts, re-read and verified from the
+stick before the marker was published. All of it from a bare USB stick:
+no config file, no PC attached.
+
+**Why it exists.** The community capture tools hardcode IHU-3.0 identity gates
+and correctly refuse a 3.2 unit. SensusProbe measured the 3.2 reality
+end-to-end on real hardware; the completed constants hand-off is
+**[`docs/handoff_32_constants.md`](docs/handoff_32_constants.md)** — start
+there. Platform traps and survival facts:
 [`docs/platform_notes.md`](docs/platform_notes.md).
 
-## What the app does
+## What it captures
 
-1. Open the tile → twelve inventory steps run (API surface, OS/build, volumes,
-   crash-log forensics, block devices, flash/DRF, registry, processes, modules,
-   installed packages, GPU, gated NOR walk). Failures are data; the report
-   always finalizes.
-2. Report + blobs auto-export to USB: `sensusprobe-<stamp>/`
-   (`inventory.txt/.json`, blobs, `manifest.json`, `DONE.txt`) — every file
-   CRC-verified by reopen after copy.
-3. **Capture picker** (M3): all five rows visible at once (QZ — no scrolling),
-   every servable row pre-checked; unservable rows stay visibly off and reject
-   taps. Rows: NOR region (DRF1, device-sized 12 MiB), eMMC user area
-   (6560 MiB → `emmc-000..025.bin` 256 MiB parts), SWDL tail (byte-subset of
-   eMMC — auto-unchecks at START when eMMC is checked), backup keys (checking
-   it IS the harvest consent — the key-walk runs at START if the census
-   didn't), forensics. Capture **never auto-starts**: START is a deliberate
-   tap. Output `capture-<stamp>/` is sls13n-compatible (`nor-full.bin` +
-   parts + `capture.txt` integrity catalog, marker published last, second-pass
-   verify; unreadable media sectors are zero-filled and counted — see
-   doctrine); validate any set with
-   `tools/m3_parity_check.py <dir> --profile sls13n --sectors 13434880 --nor-bytes 12582912`.
+| Target | Artifact | Notes |
+|---|---|---|
+| Full DSK0 eMMC user area — 6,560 MiB (13,434,880 sectors) | `emmc-000..025.bin` (256 MiB parts + 160 MiB tail) | vendor read-protect zone near LBA 0 survived: unreadable sectors zero-filled, counted, telemetry-logged (QZ field run: 16,386 sectors in a completed capture) |
+| NOR flash device — 12,582,912 B | `nor-full.bin` | device-sized via FILE_END oracle, never a constant — 3.2 keys live above the 3.0-era 8 MiB boundary |
+| Backup keys (credentials/config regions) | `nor_bak_aNN_*.bin` | BKUPTBL-driven walk on-unit; checking the picker row + START **is** the consent; offline 66-key extractor (`tools/backup_keys_extract.py`), NOR table decoder (`tools/nor_table_decode.py`) |
+| Forensics | crash logs, `sys_*` artifacts | copied through the PII sieve; `!`-prefix per-file consent |
+| Full inventory (12 steps) | `sensusprobe-<stamp>/` — `inventory.txt/.json`, blobs, `manifest.json`, `DONE.txt` | API surface, OS/build, volumes, crash-log forensics, block devices, flash/DRF, registry, processes, modules, installed packages, GPU, gated NOR walk |
+
+How a capture earns trust:
+
+* **sls13n format parity** — `capture-<stamp>/` and its `capture.txt` catalog
+  are byte-grammar-compatible with the community `sensus-capture` format, so a
+  SensusProbe set drops straight into the existing ecosystem tooling. Validate
+  any set with
+  `tools/m3_parity_check.py <dir> --profile sls13n --sectors 13434880 --nor-bytes 12582912`.
+* **Integrity** — every file CRC32'd on write, then the whole session
+  re-read from media in a second pass; the completeness marker
+  (`capture.txt`) is published LAST, and an aborted run never publishes one.
+  Inventory exports CRC-verify every file by reopen too.
+* **Field UX** — no config file needed for anything above (bare stick +
+  taps); live progress with per-file %, whole-session % and ETA, dual bars.
+* **Safety** — strictly read-only toward the unit (doctrine below); consent
+  gates on every long/expensive op; crash-safe ladder so a death is recorded,
+  not repeated.
+
+## What the app does (field flow)
+
+1. Open the tile → twelve inventory steps run (see table). Failures are data;
+   the report always finalizes and auto-exports to USB.
+2. The **capture picker** appears: all rows visible at once, every servable
+   row pre-checked; unservable rows stay visibly off and reject taps. Rows:
+   NOR region, eMMC user area, SWDL tail (byte-subset of eMMC — auto-unchecks
+   at START when eMMC is checked), backup keys (unharvested? the key-walk runs
+   at START — checking the row IS the consent), forensics.
+3. START is a deliberate tap — capture never auto-starts. Progress line shows
+   `capturing 12/27: emmc-011.bin 43%  session 38%  ETA ~31 min` with two
+   bars (session + current file). Output is the sls13n-compatible
+   `capture-<stamp>/` set described above.
 4. Every touch event is logged (`INPUT ...`) as field evidence of the tile
    input model; ignored taps log too.
 
@@ -78,7 +103,8 @@ powershell -ExecutionPolicy Bypass -File tools\host_build.ps1
 
 Desktop MSVC + **ASAN** build of the pure cores (buffers, report, cfg parser
 mirror, picker model, cap32 format engine) — includes golden fixtures of real
-field files, byte-exact catalog grammar, and mutation/negative locks.
+field files, byte-exact catalog grammar, progress/ETA math, and
+mutation/negative locks.
 
 ## Config file (expert lane) — `\UH10\SensusProbe-cfg.txt` (ANSI, `key=value`, CRLF, < 2 KiB)
 
@@ -112,12 +138,14 @@ ignored (fail-visible in the log).
   copies), picker START (bulk capture). Each consented long op writes a
   `pending=` marker (store-less `NorStep`/`Cap32` classes count a death
   without blaming innocent stores).
-* eMMC capture doctrine (QZ, field-driven): this device has a vendor
-  read-protect zone near LBA 0 (third-party + QY field evidence). Unreadable
-  sectors are zero-filled, COUNTED and reported; a run aborts only when the
-  device answers NEITHER liveness probe (genuinely dead — it can never
-  masquerade as data) or the zero-filled total passes 1 GiB. `capture.txt`
-  certifies the container; the run log line certifies the holes.
+* eMMC capture doctrine (QZ, field-settled): this device carries a vendor
+  read-protect zone near LBA 0 — ~8 MiB starting at `LBA % 512 == 7`
+  (QZ completed capture: 16,386 unreadable sectors zero-filled and counted,
+  first bad LBA `0x7`). Unreadable sectors are zero-filled, COUNTED and
+  reported; a run aborts only when the device answers NEITHER liveness probe
+  (genuinely dead — it can never masquerade as data) or the zero-filled total
+  passes 1 GiB. `capture.txt` certifies the container; the run log line
+  certifies the holes.
 * PII: no VIN/plate/MAC in reports; copied content passes the sieve; NOR backup
   blobs contain cleartext phone numbers — stick-private; NOR/`sys_*`/flashlite
   blobs are NEVER committed (`capture/` is gitignored).
