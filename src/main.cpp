@@ -224,7 +224,11 @@ static void PaintStatus(QPainter &painter, const QRect &tile)
     }
 
     /* progress bars (RA): main = session bytes during capture (per-mille,
-     * verified-included) else file-count; secondary thin bar = current file */
+     * verified-included) else file-count; secondary bar = current file.
+     * RD (QC photo): the result block is ANCHORED to the bottom of the bar
+     * block (barBottom) - the old fixed advance let the first result
+     * baseline (cap-height above it) cut through the file bar. */
+    int barBottom;
     {
         int perm;
         if (state == 2) perm = 1000;  /* done = verified complete set -> bar
@@ -247,6 +251,7 @@ static void PaintStatus(QPainter &painter, const QRect &tile)
                               : QColor(96, 165, 250));
             painter.drawRect(bar.x() + 2, bar.y() + 2, (int)w, bar.height() - 4);
         }
+        barBottom = bar.bottom();
         if (state == SP_ST_CAPTURE) {
             /* current-file bar: blue fill, 18px below the purple session bar */
             QRect fb(24, bar.bottom() + 18, tile.width() - 48, 16);
@@ -259,9 +264,10 @@ static void PaintStatus(QPainter &painter, const QRect &tile)
                 painter.drawRect(fb.x() + 2, fb.y() + 2, (int)w, fb.height() - 4);
                 painter.setPen(Qt::NoPen);                   /* restore for later paint       */
             }
+            barBottom = fb.bottom();
         }
     }
-    y += (state == SP_ST_CAPTURE) ? 72 : 46;
+    y = barBottom + 30;                                      /* first result baseline */
 
     /* result block (wrap on spaces; \n = hard break) */
     if (result[0]) {

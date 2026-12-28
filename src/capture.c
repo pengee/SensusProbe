@@ -141,11 +141,14 @@ static void cap_file_progress(void *ctx, unsigned long long done,
     eta = spui_eta_minutes(sd, sstot, elapsed_s);
     {
         char m[128], nb[12];
+        /* RD (QC): two hard lines - "capturing 12/27: emmc-011.bin 43%" /
+         * "session 38%  ETA ~31 min". PaintStatus truncates lines at 42
+         * chars, so the single-line form silently ate the ETA. */
         lstrcpynA(m, "capturing ", (int)sizeof(m));
         catA(m, (int)sizeof(m), c->what);                    /* "12/27: emmc-011.bin" */
         catA(m, (int)sizeof(m), " ");
         u32s((unsigned)(fp / 10), nb);      catA(m, (int)sizeof(m), nb);
-        catA(m, (int)sizeof(m), "%  session ");
+        catA(m, (int)sizeof(m), "%\nsession ");
         u32s((unsigned)(sp / 10), nb);      catA(m, (int)sizeof(m), nb);
         catA(m, (int)sizeof(m), "%");
         if (eta < 0)
