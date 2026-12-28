@@ -27,7 +27,7 @@ static volatile LONG g_picker_scroll;
 static volatile LONG g_view_top;            /* tile.top() from Paint()     */
 static volatile LONG g_view_h;
 static volatile LONG g_start_req;           /* START button latch          */
-static volatile LONG g_pick_cancel;         /* CANCEL button (no capture)  */
+                                            /* RC: picker CANCEL retired */
 static int g_avail_mask;                    /* rows the scan can actually serve */
 static unsigned long long g_row_bytes[SPUI_ROWS]; /* actual capture footprint */
 
@@ -87,8 +87,10 @@ void ui_on_tap(int x, int y)
 {
     int st = (int)g_probe_state, row = -1, hit;
 
+    /* RC: same band, two meanings - START on the picker, wide CANCEL once the
+     * run view is up (the running branch below reads SPUI_H_CANCEL). */
     hit = spui_hit(x, y, spui_scroll_clamp((int)g_picker_scroll, SPUI_ROWS),
-                   (int)g_view_top, &row);
+                   (int)g_view_top, st == SP_ST_CAPTURE, &row);
     if (st == SP_ST_TARGETS) {
         switch (hit) {
         case SPUI_H_ROW: {
@@ -116,11 +118,10 @@ void ui_on_tap(int x, int y)
             InterlockedExchange(&g_start_req, 1);
             log_msg("picker: START requested");
             break;
-        case SPUI_H_CANCEL:
-            InterlockedExchange(&g_pick_cancel, 1);
-            log_msg("picker: CANCEL requested (no capture)");
-            break;
         default:
+            /* RC: the picker CANCEL button is GONE (its only observed effect
+             * in the field was aborting a pending capture). Band taps land on
+             * START; anything else logs (QZ fail-visible doctrine). */
             /* QZ: silent dead-zone taps looked like selections in the field;
              * every ignored tap now leaves evidence next to its INPUT line. */
             log_msg("picker: tap ignored (no control)");
@@ -439,11 +440,10 @@ DWORD WINAPI probe_thread(LPVOID arg)
                 /* M3 picker: capture NEVER auto-starts (design rule). Worker
                  * parks here; main.cpp autorefreshes while this thread lives,
                  * taps land via ui_on_tap, START/CANCEL latch for us. */
-                ui_status("picker: tap rows to toggle,\nthen START (or CANCEL = no capture)");
+                ui_status("picker: tap rows to toggle,\nthen START");
                 log_msg("probe: targets picker shown");
                 InterlockedExchange(&g_probe_state, SP_ST_TARGETS);
                 while (!InterlockedCompareExchange(&g_start_req, 0, 0)
-                       && !InterlockedCompareExchange(&g_pick_cancel, 0, 0)
                        && !InterlockedCompareExchange(&g_cancel, 0, 0))
                     Sleep(100);
             }
@@ -456,8 +456,6 @@ DWORD WINAPI probe_thread(LPVOID arg)
                 return 0;
             }
             mask = (cap_mode == SPUI_CAP_AUTO) ? g_avail_mask : (int)g_picker_mask;
-            if (InterlockedCompareExchange(&g_pick_cancel, 0, 0))
-                mask &= ~SP_ROW_RAWMASK;             /* CANCEL = export lane only */
             /* Amendment: at START the eMMC-subsumed tail row unchecks VISIBLY
              * (write the corrected mask back before any IO happens). */
             InterlockedExchange(&g_picker_mask, spui_subsume(mask));
@@ -495,6 +493,12 @@ DWORD WINAPI probe_thread(LPVOID arg)
                 }
             }
             if (mask) {
+                /* RC (RB field): the run view flips at the MOMENT START is
+                 * accepted - picker CANCEL is gone, the running view's wide
+                 * CANCEL (g_cap_abort) is the single way out of everything
+                 * behind this line: harvest, report, capture, tail. */
+                InterlockedExchange(&g_cap_abort, 0);
+                InterlockedExchange(&g_probe_state, SP_ST_CAPTURE);
                 /* QZ: the KEYS row + START tap IS the consent (bare-stick
                  * flow, no cfg): if the census walk never ran (cfg nor
                  * absent), harvest now - same lanes, same store-less
@@ -509,6 +513,12 @@ DWORD WINAPI probe_thread(LPVOID arg)
                     }
                     __except (log_msg("NOR WALK EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
                 }
+                if (InterlockedCompareExchange(&g_cap_abort, 0, 0)) {
+                    log_msg("probe: CANCEL honoured - capture not started");
+                    ui_result("Cancelled before capture - harvested data stays in the data dir");
+                } else {
+                /* CANCEL-guarded (RC): report + capture below run ONLY when
+                 * no wide-CANCEL landed during the harvest leg. */
                 ui_status("writing report...");
                 log_msg("probe: report write (START)");
                 __try {
@@ -517,7 +527,7 @@ DWORD WINAPI probe_thread(LPVOID arg)
                 __except (log_msg("FINALIZE EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
                 if (!fin_ok)
                     log_msg("probe: WARNING report write failed");
-                InterlockedExchange(&g_probe_state, SP_ST_CAPTURE);
+                /* RC: state already SP_ST_CAPTURE from the START flip above */
                 log_msg("probe: capture lane start");
                 __try {
                     exp_ret = sp_capture_run(mask);
@@ -526,6 +536,7 @@ DWORD WINAPI probe_thread(LPVOID arg)
                 __except (log_msg("CAPTURE LANE EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
                 if (!exp_done)
                     ui_result("Capture crashed - see \\Temp\\SensusProbe.log");
+                }
             } else {
                 log_msg("probe: nothing selected at picker");
                 ui_result("Nothing selected - inventory stays in the data dir");

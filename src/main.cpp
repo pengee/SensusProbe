@@ -233,7 +233,9 @@ static void PaintStatus(QPainter &painter, const QRect &tile)
                                        * the same frame as the state flip) */
         else if (state == SP_ST_CAPTURE && g_probe_sperm > 0) perm = (int)g_probe_sperm;
         else perm = total > 0 ? (int)((long long)(step > total ? total : step) * 1000 / total) : 0;
-        QRect bar(24, y + 6, tile.width() - 48, 18);
+        /* RC (RB field: 4px gap + 10px file bar read as ONE clipped bar):
+         * taller fills with a real 18px gap between the two bars. */
+        QRect bar(24, y + 6, tile.width() - 48, 20);
         painter.setPen(QColor(70, 100, 130));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(bar);
@@ -246,8 +248,8 @@ static void PaintStatus(QPainter &painter, const QRect &tile)
             painter.drawRect(bar.x() + 2, bar.y() + 2, (int)w, bar.height() - 4);
         }
         if (state == SP_ST_CAPTURE) {
-            /* current-file bar: purple-on-dark, right below the session bar */
-            QRect fb(24, bar.bottom() + 4, tile.width() - 48, 10);
+            /* current-file bar: blue fill, 18px below the purple session bar */
+            QRect fb(24, bar.bottom() + 18, tile.width() - 48, 16);
             painter.setPen(QColor(70, 100, 130));
             painter.drawRect(fb);
             if (g_probe_fperm > 0) {
@@ -259,7 +261,7 @@ static void PaintStatus(QPainter &painter, const QRect &tile)
             }
         }
     }
-    y += (state == SP_ST_CAPTURE) ? 60 : 44;
+    y += (state == SP_ST_CAPTURE) ? 72 : 46;
 
     /* result block (wrap on spaces; \n = hard break) */
     if (result[0]) {
@@ -326,32 +328,28 @@ static void PaintPicker(QPainter &painter, const QRect &tile)
         painter.drawText(QPoint(32, ry + 30), QString::fromUtf8(line));  /* RA: 30px text in the 38px RA row box */
     }
 
-    /* button row: START + CANCEL (rects = spui_hit). QZ: the ^/v scroll
-     * arrows are GONE - all rows are visible, and the arrows were proven
-     * silent dead taps (capture sensusprobe-QY). Their space stays empty on
-     * purpose: widening START would allow accidental starts. */
+    /* RC one-control-per-screen: START only (rects = spui_hit). The picker
+     * CANCEL is retired - the field showed it could only abort a pending
+     * capture, and its presence read as "nothing happened" during harvest.
+     * START is accepted -> running view, whose ONLY control is CANCEL. */
     {
         int by = tile.top() + SPUI_BTN_Y;
-        QRect st(SPUI_B_ST_X0, by, SPUI_B_ST_X1 - SPUI_B_ST_X0, SPUI_BTN_H);
-        QRect ca(SPUI_B_CA_X0, by, SPUI_B_CA_X1 - SPUI_B_CA_X0, SPUI_BTN_H);
+        QRect st(SPUI_B_ONE_X0, by, SPUI_B_ONE_X1 - SPUI_B_ONE_X0, SPUI_BTN_H);
 
         painter.setPen(QColor(160, 240, 180));
         painter.setBrush(QColor(40, 110, 60));           /* ok-color like progress bar */
         painter.drawRect(st);
         painter.drawText(st, Qt::AlignCenter, QString::fromUtf8("START"));
-
-        painter.setPen(QColor(235, 180, 150));
-        painter.setBrush(QColor(70, 40, 34));
-        painter.drawRect(ca);
-        painter.drawText(ca, Qt::AlignCenter, QString::fromUtf8("CANCEL"));
     }
 }
 
 /* capture-in-progress: CANCEL button (file-boundary abort) on shared geometry */
 static void PaintCaptureAbort(QPainter &painter, const QRect &tile)
 {
+    /* RC: the running view's ONLY control - wide band = spui_hit(running=1).
+     * Its presence IS the "it started" feedback the RB run proved missing. */
     int by = tile.top() + SPUI_BTN_Y;
-    QRect ca(SPUI_B_CA_X0, by, SPUI_B_CA_X1 - SPUI_B_CA_X0, SPUI_BTN_H);
+    QRect ca(SPUI_B_ONE_X0, by, SPUI_B_ONE_X1 - SPUI_B_ONE_X0, SPUI_BTN_H);
     painter.setPen(QColor(235, 180, 150));
     painter.setBrush(QColor(70, 40, 34));
     painter.drawRect(ca);

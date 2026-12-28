@@ -492,9 +492,17 @@ static void lane_backupdata(void)
     if (!proxy) { FreeLibrary(hBk); return; }
 
     for (a = 0; a < BK_MAX_AREAS; a++) {
-        void *mgr = bk_GetAreaMgr(proxy, (unsigned char)a);
+        void *mgr;
         unsigned long maxKey, i;
         unsigned char areaId;
+        /* RC: the wide CANCEL on the running view also stops the walk - at
+         * area boundaries only (never mid-store), and the stats below still
+         * report the partial walk honestly. */
+        if (InterlockedCompareExchange(&g_cap_abort, 0, 0)) {
+            log_msg("nor: walk aborted by CANCEL (partial walk reported)");
+            break;
+        }
+        mgr = bk_GetAreaMgr(proxy, (unsigned char)a);
         if (!mgr) break;                      /* NULL past last configured area */
         areaId = bk_GetAreaId(mgr);
         maxKey = bk_GetMaxKey(mgr);

@@ -747,17 +747,17 @@ static void test_ui_model(void)
      * success line: oldHmi 334+BTN_Y <= 822, newHmi 318+BTN_Y <= 822. */
     CHECK(334 + SPUI_BTN_Y <= 822, "ui: RA button band starts within proven touch zone (oldHmi)");
     CHECK(SPUI_ROW_H >= 40 && SPUI_BTN_H >= 72, "ui: glove-sized rows (>=40) and grown button (>=72)");
-    hit = spui_hit(400, TT + SPUI_LIST_TOP + 20, 0, TT, &row);
+    hit = spui_hit(400, TT + SPUI_LIST_TOP + 20, 0, TT, 0, &row);
     CHECK(hit == SPUI_H_ROW && row == 0, "ui: tap first row -> row 0");
-    hit = spui_hit(400, TT + SPUI_LIST_TOP + (SPUI_ROWS - 1) * SPUI_ROW_H + 20, 0, TT, &row);
+    hit = spui_hit(400, TT + SPUI_LIST_TOP + (SPUI_ROWS - 1) * SPUI_ROW_H + 20, 0, TT, 0, &row);
     CHECK(hit == SPUI_H_ROW && row == SPUI_ROWS - 1, "ui: tap last row -> row 4");
-    hit = spui_hit(400, TT + SPUI_LIST_TOP - 1, 0, TT, &row);
+    hit = spui_hit(400, TT + SPUI_LIST_TOP - 1, 0, TT, 0, &row);
     CHECK(hit == SPUI_H_NONE && row == -1, "ui: tap above list -> NONE");
-    hit = spui_hit(400, TT + SPUI_LIST_TOP + SPUI_VISIBLE * SPUI_ROW_H, 0, TT, &row);
+    hit = spui_hit(400, TT + SPUI_LIST_TOP + SPUI_VISIBLE * SPUI_ROW_H, 0, TT, 0, &row);
     CHECK(hit == SPUI_H_NONE, "ui: tap below list -> NONE");
-    hit = spui_hit(10, TT + SPUI_LIST_TOP + 20, 0, TT, &row);
+    hit = spui_hit(10, TT + SPUI_LIST_TOP + 20, 0, TT, 0, &row);
     CHECK(hit == SPUI_H_NONE, "ui: tap left margin -> NONE");
-    hit = spui_hit(760, TT + SPUI_LIST_TOP + 20, 0, TT, &row);
+    hit = spui_hit(760, TT + SPUI_LIST_TOP + 20, 0, TT, 0, &row);
     CHECK(hit == SPUI_H_NONE, "ui: tap right margin -> NONE");
 
     /* ---- tap grid: scroll clamp (retired to constant 0, math kept pure) ---- */
@@ -766,17 +766,23 @@ static void test_ui_model(void)
           && spui_scroll_clamp(9, SPUI_ROWS) == 0
           && spui_scroll_clamp(-3, SPUI_ROWS) == 0,
           "ui: scroll clamps to 0 (all rows visible)");
-    hit = spui_hit(400, TT + SPUI_LIST_TOP + 20, 5, TT, &row);   /* param ignored */
+    hit = spui_hit(400, TT + SPUI_LIST_TOP + 20, 5, TT, 0, &row);   /* param ignored */
     CHECK(hit == SPUI_H_ROW && row == 0, "ui: scroll param cannot shift rows anymore");
 
-    /* ---- tap grid: button row (QZ: arrows deleted; their band stays dead) ---- */
-    CHECK(spui_hit(60,  TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_NONE, "ui: old-UP zone now dead");
-    CHECK(spui_hit(140, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_NONE, "ui: old-DOWN zone now dead");
-    CHECK(spui_hit(300, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_START, "ui: START button");
-    CHECK(spui_hit(600, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_CANCEL, "ui: CANCEL button");
-    CHECK(spui_hit(100, TT + SPUI_BTN_Y + 30, 0, TT, &row) == SPUI_H_NONE, "ui: gap between buttons -> NONE");
-    CHECK(spui_hit(600, TT + SPUI_BTN_Y - 2, 0, TT, &row) == SPUI_H_NONE, "ui: above buttons -> NONE");
-    CHECK(spui_hit(600, TT + SPUI_BTN_Y + SPUI_BTN_H, 0, TT, &row) == SPUI_H_NONE, "ui: below buttons -> NONE");
+    /* ---- tap grid: ONE control per screen (RC) ----
+     * picker (running=0): whole band START; running (running=1): whole band
+     * CANCEL. Old two-button split retired; arrows' x<192 band stays dead. */
+    CHECK(spui_hit(60,  TT + SPUI_BTN_Y + 30, 0, TT, 0, &row) == SPUI_H_NONE, "ui: old-UP zone still dead (picker)");
+    CHECK(spui_hit(140, TT + SPUI_BTN_Y + 30, 0, TT, 1, &row) == SPUI_H_NONE, "ui: old-DOWN zone still dead (running)");
+    CHECK(spui_hit(200, TT + SPUI_BTN_Y + 30, 0, TT, 0, &row) == SPUI_H_START, "ui: picker band left -> START");
+    CHECK(spui_hit(400, TT + SPUI_BTN_Y + 30, 0, TT, 0, &row) == SPUI_H_START, "ui: picker band centre -> START");
+    CHECK(spui_hit(480, TT + SPUI_BTN_Y + 30, 0, TT, 0, &row) == SPUI_H_START, "ui: old inter-button gap is START on picker");
+    CHECK(spui_hit(740, TT + SPUI_BTN_Y + 30, 0, TT, 0, &row) == SPUI_H_START, "ui: picker band right -> START");
+    CHECK(spui_hit(200, TT + SPUI_BTN_Y + 30, 0, TT, 1, &row) == SPUI_H_CANCEL, "ui: running band left -> CANCEL");
+    CHECK(spui_hit(480, TT + SPUI_BTN_Y + 30, 0, TT, 1, &row) == SPUI_H_CANCEL, "ui: running band centre -> CANCEL");
+    CHECK(spui_hit(740, TT + SPUI_BTN_Y + 30, 0, TT, 1, &row) == SPUI_H_CANCEL, "ui: running band right -> CANCEL");
+    CHECK(spui_hit(300, TT + SPUI_BTN_Y - 2, 0, TT, 1, &row) == SPUI_H_NONE, "ui: above band -> NONE");
+    CHECK(spui_hit(300, TT + SPUI_BTN_Y + SPUI_BTN_H, 0, TT, 0, &row) == SPUI_H_NONE, "ui: below band -> NONE");
 
     /* ---- RA progress math ---- */
     CHECK(spui_permille(0, 100) == 0 && spui_permille(1, 2) == 500
@@ -1364,6 +1370,20 @@ static void test_cap32_run(void)
     CHECK(cap_read_file(fin, catbuf, (int)sizeof(catbuf), &cn)
           && cn >= 15 && memcmp(catbuf + cn - 15, " emmc-002.bin\r\n", 15) == 0,
           "cap32: sidecar OFF -> catalog ends at last part");
+
+    /* RC sess_extra lock: the caller's post-run lane bytes join the session
+     * denominator (constant across the run, final lands on 2x data + extra).
+     * This is how the tail leg keeps the bar honest after cap32 completes. */
+    cap_del_tree(rA); CreateDirectoryA(rA, NULL);
+    cap_prep(rA, &g_job);
+    g_job.total_sectors = 40960;
+    g_job.sess_extra    = 1ull << 20;                 /* pretend 1 MiB lane */
+    CHECK(cap32_run(&g_job) == 1, "cap32: run OK with sess_extra set");
+    CHECK(!g_fp_viol && g_fp_sess_total0 == 56ull * 1048576ull + (1ull << 20),
+          "ui: sess_extra on session denominator, constant for the run");
+    CHECK(g_fp_last_sess >= 56ll * 1048576ll
+          && g_fp_last_sess <= 56ll * 1048576ll + 4096ll,
+          "ui: cap32 leg ends at 2x data - extra stays for the post-lane (bar honest)");
 
     /* abort-first: reader dies mid-NOR -> run fails, NO marker, temp removed */
     cap_del_tree(rA); CreateDirectoryA(rA, NULL);

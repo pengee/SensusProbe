@@ -220,7 +220,9 @@ static void sweep_partials(const WCHAR *dir)
  * in the exporter's exact schema. NO capture.txt anywhere. */
 static int tail_publish_stream(const WCHAR *dir, const WCHAR *leafw, HANDLE store,
                                unsigned long long start_byte,
-                               unsigned long long size, unsigned long *crc_out)
+                               unsigned long long size, unsigned long *crc_out,
+                               CapCtx *c, unsigned long long sess_base,
+                               unsigned long long sess_total)
 {
     WCHAR wfin[3 * MAX_PATH], wtmp[3 * MAX_PATH];
     unsigned char *buf;
@@ -252,6 +254,15 @@ static int tail_publish_stream(const WCHAR *dir, const WCHAR *leafw, HANDLE stor
 
     chunks = spui_chunk_count(size, SPUI_CHUNK);
     InterlockedExchange(&g_probe_total, (LONG)chunks);
+    /* RC: the tail leg drives the SAME per-milles as the cap32 lanes - write
+     * pass covers [sess_base, +size), the reopen verify pass [+size, +2*size)
+     * of the session span, so file+session bars and ETA move through the
+     * whole tail too (RB field: they sat frozen while the tail ran). */
+    if (c) {
+        lstrcpynA(c->what, "swdl-tail.bin", (int)sizeof(c->what));
+        c->pos_last = 0;
+        cap_file_progress(c, 0, size, sess_base, sess_total);
+    }
     for (left = size; left; ) {
         unsigned long n = (left > SPUI_CHUNK) ? SPUI_CHUNK : (unsigned long)left;
         if (cap_cancelled(NULL)) {
@@ -270,9 +281,9 @@ static int tail_publish_stream(const WCHAR *dir, const WCHAR *leafw, HANDLE stor
         off  += n;
         left -= n;
         done++;
-        if ((done & 0xFF) == 0) {
+        if (c) cap_file_progress(c, off, size, sess_base + off, sess_total);
+        else if ((done & 0xFF) == 0) {
             char m[64], nb[12];
-            InterlockedExchange(&g_probe_step, (LONG)done);
             lstrcpynA(m, "tail: ", (int)sizeof(m));
             u32s(done, nb);             catA(m, (int)sizeof(m), nb);
             catA(m, (int)sizeof(m), "/"); u32s(chunks, nb);
@@ -310,9 +321,18 @@ static int tail_publish_stream(const WCHAR *dir, const WCHAR *leafw, HANDLE stor
         HANDLE hv = CreateFileW(wfin, GENERIC_READ, FILE_SHARE_READ, NULL,
                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
         unsigned long crc2 = 0, rd;
+        unsigned long long voff = 0;
+        if (c) {
+            lstrcpynA(c->what, "swdl-tail.bin verify", (int)sizeof(c->what));
+            c->pos_last = 0;
+        }
         if (hv == INVALID_HANDLE_VALUE) goto fail;
-        while (ReadFile(hv, buf, SPUI_CHUNK, &rd, NULL) && rd)
+        while (ReadFile(hv, buf, SPUI_CHUNK, &rd, NULL) && rd) {
             crc2 = crc32_update(crc2, buf, rd);
+            voff += rd;
+            if (c) cap_file_progress(c, voff, size,
+                                     sess_base + size + voff, sess_total);
+        }
         CloseHandle(hv);
         if (crc2 != crc) { log_msg("capture: tail re-verify MISMATCH"); goto fail; }
     }
@@ -365,7 +385,7 @@ static int tail_manifest(const WCHAR *dir, const char *leaf,
     return ok;
 }
 
-static int capture_tail_custom(void)
+static int capture_tail_custom(CapCtx *c, unsigned long long sess_base)
 {
     WCHAR dir[3 * MAX_PATH];
     unsigned long secs = 0, bps = 0, crc = 0;
@@ -409,7 +429,8 @@ static int capture_tail_custom(void)
         u32s((unsigned)(sb & 0xFFFFFFFFu), num); catA(m, (int)sizeof(m), num);
         log_msg(m);
     }
-    if (!tail_publish_stream(dir, L"swdl-tail.bin", store, sb, nb, &crc)) {
+    if (!tail_publish_stream(dir, L"swdl-tail.bin", store, sb, nb, &crc,
+                             c, sess_base, sess_base + 2ull * nb)) {
         sp_sg_close(store);
         ui_result("Tail capture FAILED (partial session left visibly incomplete)");
         return 0;
@@ -498,8 +519,13 @@ int sp_capture_run(int mask)
     }
 
     if (plan == SPUI_PLAN_TAIL) {
+        /* RC: tail-only runs drive the same per-milles as cap32 - the ETA
+         * clock starts here (no cap32 leg exists to start it). */
+        InterlockedExchange(&g_probe_sperm, 0);
+        InterlockedExchange(&g_probe_fperm, 0);
+        g_cap_start_tick = GetTickCount();
         ui_status("capture: SWDL tail custom range...");
-        (void)capture_tail_custom();
+        (void)capture_tail_custom(&cx, 0ull);
         return export_ret;
     }
 
@@ -537,6 +563,18 @@ int sp_capture_run(int mask)
             }
         }
         cx.nor_sel = (job.targets & CAP32_T_NOR) ? 1 : 0;
+
+        /* RC: NOR+tail owes a tail leg AFTER cap32 - put its 2x bytes on the
+         * session denominator NOW so the bar spans the whole run. Unknown
+         * geometry (tail function would refuse anyway) degrades to 0 = old
+         * behavior. */
+        if ((mask & SP_ROW_B(SP_ROW_TAIL)) && !(mask & SP_ROW_B(SP_ROW_EMMC))) {
+            unsigned long ts = 0, tb = 0;
+            unsigned long long tsb = 0, tnb = 0;
+            if (sp_dsk0_geometry(&ts, &tb)
+                && spui_tail_range(ts, tb ? tb : 512, &tsb, &tnb))
+                job.sess_extra = 2ull * tnb;
+        }
 
         if (job.targets & CAP32_T_NOR) {
             cx.drf = cap32_drf1_open(NULL);        /* L"DRF1:" */
@@ -644,7 +682,7 @@ int sp_capture_run(int mask)
          * owes its sensusprobe-profile folder (it is NEVER part of the
          * closed set). With eMMC selected the tail was subsumed upstream. */
         if ((mask & SP_ROW_B(SP_ROW_TAIL)) && !(mask & SP_ROW_B(SP_ROW_EMMC)))
-            (void)capture_tail_custom();
+            (void)capture_tail_custom(&cx, 2ull * job.nor_bytes);
     }
     return export_ret;
 }

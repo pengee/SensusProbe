@@ -733,7 +733,10 @@ int cap32_run(Cap32Job *job)
      * verify pass, so the honest denominator is 2x the data volume. (Sidecar
      * + catalog are bytes-sized; ignored.) */
     pc.j = job; pc.sess_base = 0;
-    pc.sess_total = 2ull * total_bytes;
+    /* RC: job->sess_extra lets the CALLER extend the denominator for lanes
+     * that run AFTER this one (tail = 2x tail bytes), so the session bar
+     * spans the whole run instead of lying at 100% before the tail starts. */
+    pc.sess_total = 2ull * total_bytes + job->sess_extra;
 
     /* --- pre-flight: liveness, read-only refusal, free-space gate (req 10) --- */
     if (!cb_vol(job)) { jerr(job, "volume gone (pre-flight)", 0); return 0; }

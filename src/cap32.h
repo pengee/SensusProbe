@@ -188,6 +188,11 @@ typedef struct {
     int            (*cancelled)(void *ctx);   /* optional; checked BETWEEN files only */
     void           (*progress)(void *ctx, int step, int total); /* optional */
     Cap32FileProgressFn file_progress;        /* optional (RA): byte-level, see typedef */
+    unsigned long long sess_extra;            /* RC: extra bytes on the progress denominator
+                                               * for post-run lanes (SWDL tail adds 2x its
+                                               * size) - session bytes then span the WHOLE
+                                               * run with cap32 first. 0 = pure cap32
+                                               * session (host-locked). */
     void            *cb_ctx;
     /* results */
     WCHAR            session_dir[2 * MAX_PATH];

@@ -162,13 +162,15 @@ void ui_snapshot(char *status, int cstat, char *result, int cres,
 #define SPUI_H_ROW     1
 #define SPUI_H_START   4
 #define SPUI_H_CANCEL  5
-/* button rects (x ranges, y = SPUI_BTN_Y..+SPUI_BTN_H): paint + hit share
- * these. START/CANCEL keep their proven positions on purpose: widening them
- * into the dead arrows' space would make an accidental side-tap START. */
-#define SPUI_B_ST_X0   192
-#define SPUI_B_ST_X1   472
-#define SPUI_B_CA_X0   488
-#define SPUI_B_CA_X1   744
+/* RC ERGO (RB field): ONE control per screen. The picker shows ONLY START;
+ * once START is accepted the running view shows ONLY a wide CANCEL (its own
+ * hit zone, spui_hit 'running'). The RB run proved the complaint was NOT the
+ * hit area (taps 778..833 all registered) but the missing feedback - and a
+ * picker CANCEL that only ever aborted something that had not started. The
+ * wide band doubles the proven target; accidental START needs two taps on two
+ * screens now, which is the honest confirmation step. */
+#define SPUI_B_ONE_X0  192
+#define SPUI_B_ONE_X1  744
 
 /* cfg cap= modes (store.c parses, probe.c drives) */
 #define SPUI_CAP_OFF   0                              /* probe-only, today's flow  */
@@ -203,8 +205,11 @@ static int spui_scroll_clamp(int scroll, int nrows)
 }
 
 /* tap -> what. row_out receives the ABSOLUTE row index (scroll applied) for
- * SPUI_H_ROW, else -1. tile_top = tile rect top on the surface (paint coords). */
-static int spui_hit(int x, int y, int scroll, int tile_top, int *row_out)
+ * SPUI_H_ROW, else -1. tile_top = tile rect top on the surface (paint coords).
+ * running=0 (picker): the button band is START; running=1 (capture/harvest in
+ * progress): the same band is the wide CANCEL (RC one-control-per-screen). */
+static int spui_hit(int x, int y, int scroll, int tile_top, int running,
+                    int *row_out)
 {
     int sy;
     if (row_out) *row_out = -1;
@@ -217,8 +222,8 @@ static int spui_hit(int x, int y, int scroll, int tile_top, int *row_out)
         return SPUI_H_ROW;
     }
     if (sy >= SPUI_BTN_Y && sy < SPUI_BTN_Y + SPUI_BTN_H) {
-        if (x >= SPUI_B_ST_X0 && x <= SPUI_B_ST_X1) return SPUI_H_START;
-        if (x >= SPUI_B_CA_X0 && x <= SPUI_B_CA_X1) return SPUI_H_CANCEL;
+        if (x >= SPUI_B_ONE_X0 && x <= SPUI_B_ONE_X1)
+            return running ? SPUI_H_CANCEL : SPUI_H_START;
     }
     return SPUI_H_NONE;
 }
