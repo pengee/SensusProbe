@@ -33,7 +33,8 @@ beyond the MBR partition table *and* beyond the four CE banks (SWDL/RAMIMAGE,
 which stop at ~`0x164000000`) sit the SH-core **SH-4 firmware banks** at byte
 offsets `0x166000000`/`0x167000000` — the `SH.bin` that `cpucom.dll` demands
 at init (LE-mode SH-4, base `0x80080000`, `RT_001 · Dec 21 2018` banner) —
-plus a **`FGHD` container** at `0x168000000`. All inside `emmc-022.bin`.
+plus the SH-core **`FGHD` sound bank** at `0x168000000` (492-B header + 17.6 MiB of raw
+16-bit stereo PCM — chimes and warning sounds, no car data). All inside `emmc-022.bin`.
 Partition-scoped dumps structurally miss this region; a completed
 SensusProbe set contains it. Map + analysis:
 [sensus-ihu-architecture](https://github.com/pengee/sensus-ihu-architecture).
