@@ -28,6 +28,16 @@ there. Platform traps and survival facts:
 | Forensics | crash logs, `sys_*` artifacts | copied through the PII sieve; `!`-prefix per-file consent |
 | Full inventory (12 steps) | `sensusprobe-<stamp>/` — `inventory.txt/.json`, blobs, `manifest.json`, `DONE.txt` | API surface, OS/build, volumes, crash-log forensics, block devices, flash/DRF, registry, processes, modules, installed packages, GPU, gated NOR walk |
 
+**Raw-device scope pays off** (found analyzing the QZ capture, 2026-12-29):
+beyond the MBR partition table *and* beyond the four CE banks (SWDL/RAMIMAGE,
+which stop at ~`0x164000000`) sit the SH-core **SH-4 firmware banks** at byte
+offsets `0x166000000`/`0x167000000` — the `SH.bin` that `cpucom.dll` demands
+at init (LE-mode SH-4, base `0x80080000`, `RT_001 · Dec 21 2018` banner) —
+plus a **`FGHD` container** at `0x168000000`. All inside `emmc-022.bin`.
+Partition-scoped dumps structurally miss this region; a completed
+SensusProbe set contains it. Map + analysis:
+[sensus-ihu-architecture](https://github.com/pengee/sensus-ihu-architecture).
+
 How a capture earns trust:
 
 * **sls13n format parity** — `capture-<stamp>/` and its `capture.txt` catalog
@@ -165,6 +175,7 @@ ignored (fail-visible in the log).
 | [`cap32-design_20261226.md`](docs/cap32-design_20261226.md) | capture engine API contract |
 | [`m3_ui_design_20261226.md`](docs/m3_ui_design_20261226.md) | picker/touch integration evidence + design |
 | `VERSIONS.md` | release ledger (one line per `sw_version`, never reused) |
+| [sensus-ihu-architecture](https://github.com/pengee/sensus-ihu-architecture) | downstream wiki analyzing capture content: eMMC map (SH-4 banks, FGHD, SWDL/RAMIMAGE), IPC stack, vehicle-data plane |
 
 ## Tools
 
