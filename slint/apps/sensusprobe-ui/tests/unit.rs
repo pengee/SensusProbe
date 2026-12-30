@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MIT
+//! src/model.rs on a PC: every lock of the shipped app's tools/host_test.c
+//! ::test_ui_model, ported case for case so the two sides stay greppable
+//! against each other. Runs via ihu_look.rust (plain `rustc --test`, no Cargo,
+//! no Slint) - the model must stay portable core-only Rust for that.
+
+#[path = "../src/model.rs"]
+mod model;
+use model::*;
+
+const TT: i32 = 318; // fake tile.top() (IHU_NEW)
+
+// ---- geometry sanity: every row visible - scroll is retired (QY dead arrows) ----
+#[test]
+fn ui_geometry_locks() {
+    assert!(SPUI_VISIBLE >= SPUI_ROWS, "ui: every row visible - scroll retired (QY dead-arrow finding)");
+    assert!(SPUI_BTN_Y + SPUI_BTN_H <= 587, "ui: buttons fit the SMALLER tile variant (587px)");
+    // RA touch-edge locks: the control row inside the proven band (field: nothing
+    // above y~822 ever missed; 840+ under-reports on this digitizer).
+    assert!(334 + SPUI_BTN_Y <= 822, "ui: RA button band starts within proven touch zone (oldHmi)");
+    assert!(318 + SPUI_BTN_Y <= 822, "ui: RA button band starts within proven touch zone (newHmi)");
+    assert!(SPUI_ROW_H >= 40 && SPUI_BTN_H >= 72, "ui: glove-sized rows (>=40) and grown button (>=72)");
+}
+
+// ---- tap grid: rows ----
+#[test]
+fn ui_tap_rows() {
+    assert_eq!(spui_hit(400, TT + SPUI_LIST_TOP + 20, 0, TT, false), (SPUI_H_ROW, 0), "ui: tap first row -> row 0");
+    assert_eq!(
+        spui_hit(400, TT + SPUI_LIST_TOP + (SPUI_ROWS - 1) * SPUI_ROW_H + 20, 0, TT, false),
+        (SPUI_H_ROW, SPUI_ROWS - 1),
+        "ui: tap last row -> row 4"
+    );
+    assert_eq!(spui_hit(400, TT + SPUI_LIST_TOP - 1, 0, TT, false), (SPUI_H_NONE, -1), "ui: tap above list -> NONE");
+    assert_eq!(
+        spui_hit(400, TT + SPUI_LIST_TOP + SPUI_VISIBLE * SPUI_ROW_H, 0, TT, false).0,
+        SPUI_H_NONE,
+        "ui: tap below list -> NONE"
+    );
+    assert_eq!(spui_hit(10, TT + SPUI_LIST_TOP + 20, 0, TT, false).0, SPUI_H_NONE, "ui: tap left margin -> NONE");
+    assert_eq!(spui_hit(760, TT + SPUI_LIST_TOP + 20, 0, TT, false).0, SPUI_H_NONE, "ui: tap right margin -> NONE");
+}
+
+// ---- tap grid: scroll clamp (retired to constant 0, math kept pure) ----
+#[test]
+fn ui_scroll_clamp() {
+    assert_eq!(
+        (spui_scroll_clamp(0, SPUI_ROWS), spui_scroll_clamp(1, SPUI_ROWS), spui_scroll_clamp(9, SPUI_ROWS), spui_scroll_clamp(-3, SPUI_ROWS)),
+        (0, 0, 0, 0),
+        "ui: scroll clamps to 0 (all rows visible)"
+    );
+    assert_eq!(spui_hit(400, TT + SPUI_LIST_TOP + 20, 5, TT, false), (SPUI_H_ROW, 0), "ui: scroll param cannot shift rows anymore");
+}
+
+// ---- tap grid: ONE control per screen (RC) ----
+#[test]
+fn ui_one_control_per_screen() {
+    assert_eq!(spui_hit(60, TT + SPUI_BTN_Y + 30, 0, TT, false).0, SPUI_H_NONE, "ui: old-UP zone still dead (picker)");
+    assert_eq!(spui_hit(140, TT + SPUI_BTN_Y + 30, 0, TT, true).0, SPUI_H_NONE, "ui: old-DOWN zone still dead (running)");
+    for x in [200, 400, 480, 740] {
+        assert_eq!(spui_hit(x, TT + SPUI_BTN_Y + 30, 0, TT, false).0, SPUI_H_START, "ui: picker band -> START (x={x})");
+    }
+    for x in [200, 480, 740] {
+        assert_eq!(spui_hit(x, TT + SPUI_BTN_Y + 30, 0, TT, true).0, SPUI_H_CANCEL, "ui: running band -> CANCEL (x={x})");
+    }
+    assert_eq!(spui_hit(300, TT + SPUI_BTN_Y - 2, 0, TT, true).0, SPUI_H_NONE, "ui: above band -> NONE");
+    assert_eq!(spui_hit(300, TT + SPUI_BTN_Y + SPUI_BTN_H, 0, TT, false).0, SPUI_H_NONE, "ui: below band -> NONE");
+}
+
+// ---- RA progress math ----
+#[test]
+fn ui_progress_math() {
+    assert_eq!(
+        (spui_permille(0, 100), spui_permille(1, 2), spui_permille(100, 100), spui_permille(200, 100), spui_permille(5, 0)),
+        (0, 500, 1000, 1000, 0),
+        "ui: permille math"
+    );
+    assert_eq!(
+        (spui_eta_minutes(0, 100, 50), spui_eta_minutes(100, 100, 50), spui_eta_minutes(500, 1000, 600), spui_eta_minutes(1, 1000, 60)),
+        (-1, -1, 10, 999),
+        "ui: ETA math (unknown/exact/capped)"
+    );
+}
+
+// ---- row toggle + subsumption semantics ----
+#[test]
+fn ui_toggle_and_subsume() {
+    let all = row_b(0) | row_b(1) | row_b(2) | row_b(3) | row_b(4);
+    assert_eq!(spui_toggle(all, SP_ROW_TAIL), all & !row_b(SP_ROW_TAIL), "ui: toggle unchecks tail");
+    assert_eq!(spui_toggle(spui_toggle(all, SP_ROW_TAIL), SP_ROW_TAIL), all, "ui: toggle round-trips");
+    assert_eq!((spui_toggle(all, -1), spui_toggle(all, 5)), (all, all), "ui: toggle out-of-range no-op");
+    assert_eq!(spui_subsume(all), all & !row_b(SP_ROW_TAIL), "ui: subsume drops tail when eMMC checked");
+    assert_eq!(spui_subsume(row_b(SP_ROW_EMMC) | row_b(SP_ROW_TAIL)), row_b(SP_ROW_EMMC), "ui: subsume eMMC+tail -> eMMC only");
+    assert_eq!(spui_subsume(row_b(SP_ROW_TAIL)), row_b(SP_ROW_TAIL), "ui: subsume leaves standalone tail");
+    assert_eq!(
+        spui_subsume(row_b(SP_ROW_NOR) | row_b(SP_ROW_TAIL)),
+        row_b(SP_ROW_NOR) | row_b(SP_ROW_TAIL),
+        "ui: subsume leaves NOR+tail (tail standalone alongside NOR)"
+    );
+}
+
+// ---- plan + INTEGRITY RULE (capture.txt only from a complete cap32 run) ----
+#[test]
+fn ui_plan_and_integrity() {
+    assert_eq!(spui_plan(row_b(SP_ROW_NOR) | row_b(SP_ROW_EMMC)), SPUI_PLAN_CAP32, "ui: plan NOR+eMMC -> cap32");
+    assert_eq!(
+        spui_plan(row_b(SP_ROW_NOR) | row_b(SP_ROW_EMMC) | row_b(SP_ROW_TAIL)),
+        SPUI_PLAN_CAP32,
+        "ui: plan all raw -> cap32 (tail subsumed)"
+    );
+    assert_eq!(spui_plan(row_b(SP_ROW_TAIL)), SPUI_PLAN_TAIL, "ui: plan tail-only -> custom range");
+    assert_eq!(spui_plan(row_b(SP_ROW_KEYS) | row_b(SP_ROW_FORE)), SPUI_PLAN_NONE, "ui: plan export-rows only -> NONE");
+    assert_eq!(spui_plan(0), SPUI_PLAN_NONE, "ui: plan nothing -> NONE");
+    assert!(spui_emits_catalog(row_b(SP_ROW_NOR)), "integrity: NOR set emits capture.txt");
+    assert!(spui_emits_catalog(row_b(SP_ROW_EMMC) | row_b(SP_ROW_TAIL)), "integrity: eMMC(+tail subsumed) emits capture.txt");
+    assert!(!spui_emits_catalog(row_b(SP_ROW_TAIL)), "integrity: tail-only NEVER emits capture.txt");
+    assert!(!spui_emits_catalog(row_b(SP_ROW_KEYS)), "integrity: keys-only NEVER emits capture.txt");
+}
+
+// ---- custom tail range + 256 KiB chunk boundaries ----
+#[test]
+fn ui_tail_range_and_chunks() {
+    let (sb, nb) = spui_tail_range(13434880, 512).expect("tail: 3.2 range exists");
+    assert_eq!((sb, nb), (10747904u64 * 512, 1312 * 0x100000), "tail: 3.2 range 10747904..13434880 = 1312 MiB");
+    assert_eq!(spui_chunk_count(nb, SPUI_CHUNK), 5248, "tail: 1312 MiB = 5248 exact 256KiB chunks");
+    assert!(spui_tail_range(10747904, 512).is_none(), "tail: device ending AT region start refuses");
+    assert_eq!(spui_tail_range(10747905, 512), Some((10747904u64 * 512, 512)), "tail: 1-sector tail");
+    assert_eq!(
+        (
+            spui_chunk_count(512, SPUI_CHUNK),
+            spui_chunk_count(SPUI_CHUNK as u64, SPUI_CHUNK),
+            spui_chunk_count(SPUI_CHUNK as u64 + 1, SPUI_CHUNK)
+        ),
+        (1, 1, 2),
+        "tail: chunk count rounds up"
+    );
+    assert_eq!(spui_chunk_count(1312 * 0x100000 - 1, SPUI_CHUNK), 5248, "tail: last chunk partially used");
+}
+
+// ---- free-space gate (spec D: cumulative total + 2 MiB), real START order:
+// subsume first (TAIL never coexists with EMMC), then trim ----
+#[test]
+fn ui_space_trim() {
+    let rb = [8 * 0x100000u64, 6560 * 0x100000, 1312 * 0x100000, 0, 0]; // NOR, eMMC, TAIL, keys, fore
+    let (kept, dropped) = spui_space_trim(&rb, spui_subsume(7 | row_b(SP_ROW_KEYS)), 10 * 0x100000);
+    assert_eq!(
+        (kept, dropped),
+        (row_b(SP_ROW_NOR) | row_b(SP_ROW_KEYS), row_b(SP_ROW_EMMC)),
+        "space: 10MiB free keeps NOR, unchecks eMMC visibly, keeps keys"
+    );
+    let (kept, dropped) = spui_space_trim(&rb, spui_subsume(7 | row_b(SP_ROW_FORE)), 7000 * 0x100000);
+    assert_eq!(
+        (kept, dropped),
+        (row_b(SP_ROW_NOR) | row_b(SP_ROW_EMMC) | row_b(SP_ROW_FORE), 0),
+        "space: 7GiB free keeps NOR+eMMC (tail was subsumed, not counted)"
+    );
+    let (kept, dropped) = spui_space_trim(&rb, row_b(SP_ROW_TAIL), 1314 * 0x100000);
+    assert_eq!((kept, dropped), (row_b(SP_ROW_TAIL), 0), "space: standalone tail fits 1314MiB free (1312+2 margin exactly)");
+    let (kept, dropped) = spui_space_trim(&rb, row_b(SP_ROW_TAIL), 1313 * 0x100000);
+    assert_eq!((kept, dropped), (0, row_b(SP_ROW_TAIL)), "space: 2MiB margin enforced (1313MiB free refuses 1312MiB tail)");
+    let (kept, dropped) = spui_space_trim(&rb, 7, 0x100000);
+    assert_eq!((kept, dropped), (0, 7), "space: tiny stick unchecks every raw row");
+}
+
+// ---- ST_* machine with fake scan results ----
+#[test]
+fn ui_state_machine() {
+    let all = 31;
+    assert_eq!(spui_state_next(1, SPUI_EV_SCAN_DONE, SPUI_CAP_OFF, all), 2, "state: cap=off scan -> report/export -> done");
+    assert_eq!(spui_state_next(1, SPUI_EV_SCAN_DONE, SPUI_CAP_AUTO, all), SP_ST_CAPTURE, "state: cap=auto scan -> straight to capture");
+    assert_eq!(spui_state_next(1, SPUI_EV_SCAN_DONE, SPUI_CAP_PICK, all), SP_ST_TARGETS, "state: picker shown after scan (capture NEVER auto-starts)");
+    assert_eq!(spui_state_next(SP_ST_TARGETS, SPUI_EV_START, SPUI_CAP_PICK, 0), SP_ST_TARGETS, "state: START with nothing selected stays on picker");
+    assert_eq!(spui_state_next(SP_ST_TARGETS, SPUI_EV_START, SPUI_CAP_PICK, row_b(SP_ROW_KEYS)), SP_ST_CAPTURE, "state: START keys-only -> capture lane (export pass, no raw)");
+    assert_eq!(spui_state_next(SP_ST_TARGETS, SPUI_EV_START, SPUI_CAP_PICK, row_b(SP_ROW_NOR)), SP_ST_CAPTURE, "state: START NOR -> capture");
+    assert_eq!(spui_state_next(SP_ST_TARGETS, SPUI_EV_CANCEL, SPUI_CAP_PICK, all), 3, "state: picker CANCEL path cancels cleanly");
+    assert_eq!(spui_state_next(SP_ST_CAPTURE, SPUI_EV_CANCEL, SPUI_CAP_PICK, all), 3, "state: cancel during capture -> cancelled");
+    assert_eq!(spui_state_next(SP_ST_CAPTURE, SPUI_EV_CAP_DONE, SPUI_CAP_PICK, all), 2, "state: capture done -> done");
+    assert_eq!(spui_state_next(1, SPUI_EV_CANCEL, SPUI_CAP_PICK, all), 3, "state: cancel during scan -> cancelled");
+    assert_eq!(spui_state_next(SP_ST_TARGETS, SPUI_EV_SCAN_DONE, SPUI_CAP_PICK, all), SP_ST_TARGETS, "state: invalid transition is a no-op");
+}

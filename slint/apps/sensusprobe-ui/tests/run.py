@@ -84,6 +84,7 @@ with ThreadPoolExecutor(5) as pool:
     results['loop'] = loop.result()
     results['trouble'] = ihu_trouble.check(APP / 'build/pkg', out / 'trouble')        # no memory, no disk and the like
     results['logs'] = ihu_logs.check(APP / 'build/pkg', out / 'logs')                 # where they are, and how many
+results['model'] = ihu_look.rust(APP / 'tests/unit.rs', out / 'unit-test')            # src/model.rs on a PC: the locks ported from the app's host_test.c
 for name, bad in results.items():
     print('PASS' if not bad else 'FAIL', name, *bad, sep='  ')
 sys.exit(int(any(results.values())))
