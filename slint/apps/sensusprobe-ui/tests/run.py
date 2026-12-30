@@ -5,6 +5,7 @@
 
 Every `look` in a scene is also checked for mistakes in the screen (sim/ihu_look.py has the steps and the checks).
 This shows that the program works against stand-ins for Qt and the HMI. It does not show that a car accepts it."""
+import json
 import re
 import shutil
 import struct
