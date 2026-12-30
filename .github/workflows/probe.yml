@@ -9,7 +9,7 @@ on:
     branches: [slint-ui]
   workflow_dispatch:
 permissions: { contents: read }
-concurrency: { group: probe-ui-${{ github.ref }}, cancel-in-progress: true }
+concurrency: { group: 'probe-ui-${{ github.ref }}', cancel-in-progress: true }
 defaults: { run: { shell: bash } }
 env: { LIBGL_ALWAYS_SOFTWARE: "1" }
 
