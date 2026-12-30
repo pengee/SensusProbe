@@ -28,6 +28,11 @@ jobs:
       - run: make -C slint/kit/OpenIHU/sdk libs
       - run: make -C slint/apps/sensusprobe-ui
       - run: cd slint/apps/sensusprobe-ui && xvfb-run -a -s '-screen 0 1024x1200x24' make test
+      - name: A picture of every screen, for human review
+        run: cd slint/apps/sensusprobe-ui && xvfb-run -a -s '-screen 0 1024x1200x24' uv run --no-project --python 3.13 --with pillow tests/shots.py build/pkg build/shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: ui-shots, path: slint/apps/sensusprobe-ui/build/shots, retention-days: 7 }
       - name: The program
         run: |
           { echo '| program | SHA-256 | kit |'; echo '|---|---|---|'
