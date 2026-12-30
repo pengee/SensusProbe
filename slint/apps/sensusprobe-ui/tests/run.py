@@ -47,7 +47,7 @@ SCENES = {
                 f'tap {TAIL}', f'expect-off {TAIL}',
                 f'tap {TAIL}', f'expect-on {TAIL}'],),
     # the empty Forensics row: fail-visible, stays unchecked when tapped
-    'no-forensics': (['full', 'tap Forensics nothing harvested', 'expect-off Forensics nothing harvested'],),
+    'no-forensics': (['full', 'expect tap rows to toggle', 'tap Forensics nothing harvested', 'expect-off Forensics nothing harvested'],),
     # the happy path: START -> consent harvest -> report -> capture -> done;
     # the subsumed tail stays unchecked when you come back (mask written back)
     'session': (['full', 'expect tap rows to toggle', 'tap START', 'expect harvesting backup keys',
