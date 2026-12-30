@@ -259,8 +259,12 @@ impl Engine {
         let fp = m::spui_permille(done, *fbytes);
         let sp = m::spui_permille(self.sess_done, self.sess_total);
         let eta = m::spui_eta_minutes(self.sess_done, self.sess_total, (self.elapsed() / 1000) as u64);
+        // the announced step never passes the total: after the last boundary
+        // cur is len (session complete, no file to name), but C's cap_progress
+        // never printed "N+1/N" either - the last line stands at N/N
+        let step = (self.cur + 1).min(self.step_total);
         self.status = status::capture_line(
-            &format!("{}/{}: {}", self.cur + 1, self.step_total, name), fp, sp, eta);
+            &format!("{}/{}: {}", step, self.step_total, name), fp, sp, eta);
     }
 }
 
@@ -315,7 +319,7 @@ fn sync(ui: &Main) {
     let s = ui.global::<State>();
     let v = &mut *app.view.borrow_mut();
     if v.state != e.state { s.set_state(e.state); v.state = e.state; }
-    let step = e.cur as i32 + 1;
+    let step = (e.cur as i32 + 1).min(e.step_total as i32); // same clamp as narrate()
     if v.step != step || v.total != e.step_total as i32 {
         s.set_step(step);
         s.set_total(e.step_total as i32);
