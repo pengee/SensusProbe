@@ -66,8 +66,9 @@ SCENES = {
                  'tap NOR DRF1 full device 12MiB', 'tap eMMC DSK0 6560MiB->emmc-000..25',
                  f'tap {TAIL}', 'tap Backup keys (walks @START)', 'expect-off NOR DRF1 full device 12MiB',
                  'tap START', 'expect START'],),
-    # the open tile: glance, and the one Open control takes you into the flow
-    'tile': (['tile', 'look tile', 'tap Open', 'expect START'],),
+    # the open tile: the app asks for full by itself (no Open step since SC) -
+    # reaching the picker's START proves the auto-open, whatever the look caught
+    'tile': (['tile', 'look tile', 'expect START'],),
 }
 
 

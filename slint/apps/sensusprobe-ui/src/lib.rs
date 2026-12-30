@@ -4,6 +4,7 @@
 //! the screen is shell.rs; files and threads are unit.rs; neither is changed.
 #![no_std]
 extern crate alloc;
+use alloc::format;
 slint::include_modules!();
 mod engine;
 mod model;
@@ -15,6 +16,20 @@ pub struct AppHooks;
 impl shell::Hooks for AppHooks {
     fn start(ui: &Main) {
         engine::init(ui);
+    }
+    fn placed(ui: &Main, _x: i32, _y: i32, w: u32, h: u32) {
+        if w == 0 || h == 0 { return }                      // the hide placement
+        engine::note_placement();
+        if ui.global::<App>().get_full() { return }
+        // the Open step is gone (user review): the app asks for the full
+        // surface itself on every tile placement (3 tries; engine.rs grows
+        // the Open fallback back if the shell never grants it)
+        static ATTEMPTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let n = ATTEMPTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+        if n <= 3 {
+            shell::log(&format!("[ui] auto-open attempt {n}"));
+            ui.global::<App>().invoke_open_full();
+        }
     }
     fn tick(ui: &Main) {
         engine::tick(ui);

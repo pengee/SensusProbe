@@ -24,12 +24,13 @@ export component Main inherits AppWindow {
         spacing: 12px;
         alignment: center;
         Heading { text: "NOR + eMMC capture"; }
-        // the glance names what THIS surface offers: the rows live in the full
-        // app, reached by the one control below (car review of SA: wording
-        // must not describe controls the tile does not have)
+        // the Open step is gone from the flow (user review): the app opens
+        // itself full on placement (lib.rs), so the picker IS the first frame.
+        // The tile only shows during the ask - or, if the shell refuses, as
+        // the stuck fallback with the one control that still works (SC)
         Body {
             text: State.state == 1 ? "scanning the unit..."
-                : State.state == 4 ? "ready - Open to choose what to capture"
+                : State.state == 4 ? (State.tile-stuck ? "Open the full view to choose" : "ready - opening the picker...")
                 : State.state == 5 ? "capturing - watch it live"
                 : State.state == 2 ? "done: files verified on the stick"
                 : "cancelled: partial data kept";
@@ -37,7 +38,7 @@ export component Main inherits AppWindow {
         // the bar is the capture glance only: an empty track on an idle tile
         // reads as a stuck progress (car review of SA)
         if State.state == 5: PermilleBar { name: "session"; perm: State.session-perm; fill: Tokens.session; }
-        BigButton { text: "Open"; clicked => { App.open-full(); } }
+        if State.tile-stuck: BigButton { text: "Open"; clicked => { App.open-full(); } }
     }
 
     if App.full && State.state == 4: TargetsPage { width: 100%; height: 100%; }

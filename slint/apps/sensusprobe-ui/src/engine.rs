@@ -13,12 +13,13 @@
 
 use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::model::{self as m, row_b};
 use crate::shell::{log, now};
 use crate::status;
-use crate::{Main, SpRow, State};
+use crate::{App, Main, SpRow, State};
 
 // timeline of the mock, ms
 const SCAN_MS: u32 = 1200;
@@ -407,7 +408,19 @@ pub fn init(ui: &Main) {
     sync(ui);
 }
 
+/* ---- tile vs full ----
+The flow removed its Open step (user review): lib.rs asks the shell for the
+full surface on every visible tile placement. This watchdog stamps the last
+placement; if full has not been granted 2.5 s later, the tile grows the Open
+fallback back - a refusal must not strand the user without any door. */
+static PLACED_AT: AtomicU32 = AtomicU32::new(0);
+pub fn note_placement() { PLACED_AT.store(now(), Relaxed); }
+
 pub fn tick(ui: &Main) {
+    let at = PLACED_AT.load(Relaxed);
+    let stuck = at != 0 && !ui.global::<App>().get_full() && now().wrapping_sub(at) >= 2500;
+    let s = ui.global::<State>();
+    if s.get_tile_stuck() != stuck { s.set_tile_stuck(stuck); }
     let Some(app) = engine() else { return };
     app.eng.borrow_mut().tick();
     sync(ui);

@@ -23,6 +23,7 @@ export global State {
     in-out property <[SpRow]> rows;
     in-out property <string> status;            // engine-narrated, "\n" splits the lines
     in-out property <string> result;
+    in-out property <bool> tile-stuck;          // UI watchdog: the shell has not granted full
 
     callback toggle-row(int);
     callback start();
