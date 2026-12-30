@@ -32,7 +32,15 @@ duplicated: `analysis_nor_bkuptbl_20261226`,
 - Unit clock runs ≈ **PC+8 h**; files stamped 2011-01-01 are RTC defaults.
   Correlate captures by tick + `run_id`, never wall clock
   `[analysis: handoff_32_constants]`.
-- PackageIDs: 0x0005 Weather, 0x0011 LocalSearch, 0x0017 Volvo Cars App; community tiles 0x82 SensusProbe, 0x114 NORDumper, 0xC1 Homebrew, 0xD2 SensusAuto, 0xD3 IHU Probe, 0xD4 ihu-emmc-dump — no clashes.
+- PackageIDs — OEM: 0x0005 Weather, 0x0011 LocalSearch, 0x0017 Volvo Cars App. Community, as of the LIVE
+  catalogs 2026-12-30 (`aaayd/SPAppstore-Repo` + `pengee/sensus-apps` spappstore.json — the ONLY
+  authoritative ledger; local notes go stale, and a PSXensus 0xD6 claim collided with Fuel this way):
+  0x5A Plex, 0x81 Sensus Capture, 0x82 SensusProbe, 0xB5 slint-showcase, 0xB9 Lysview, 0xC1 Homebrew,
+  0xD0 Doom, 0xD1 SensNES, 0xD2 SenSNES9x, 0xD3 Weather, 0xD4 ihu-emmc-dump, 0xD5 RemoteLogger,
+  0xD6 Fuel, 0xD7 PSXensus, 0xD9 Lichess, 0xDA Android Auto+, 0xDB CarPlay Full, 0xE0 VPN, 0x114 NORDumper.
+  Free at that date: 0xD8, 0xDC…0xDF. Lurker notes: 0xD2 was claimed earlier by SensusAuto (delisted),
+  0xD3 by an "IHU Probe" note, 0xD5 is claimed by Moonlight Overdrive's app.conf but live-held by
+  RemoteLogger — that one still collides if Moonlight ever ships; settle it from the live catalog first.
 - A `WatchDog` process with a `[WDT]` priority table runs on these units; any app's user-mode AV resets the IHU (§7).
 
 ### OS/SDK API surface (3.2 coredll, measured)
