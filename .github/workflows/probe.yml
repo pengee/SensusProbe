@@ -24,6 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, submodules: true }
       - uses: ./slint/kit/.github/actions/setup
+        with: { rust: slint/apps/sensusprobe-ui }   # the rust-toolchain.toml lives with the app, not the root
       - run: make -C slint/kit/OpenIHU/sdk libs
       - run: make -C slint/apps/sensusprobe-ui
       - run: cd slint/apps/sensusprobe-ui && xvfb-run -a -s '-screen 0 1024x1200x24' make test
