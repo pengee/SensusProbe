@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The picker: instruction line, the five rows (all visible - the QY dead-arrow
+// finding retired scrolling), and ONLY a START band. A row that cannot be
+// served sits unchecked with its reason (fail-visible doctrine), and taps on it
+// are refused by the engine, not silently.
+
+import { Body, Heading, ListRow } from "kit/kit.slint";
+import { State } from "state.slint";
+import { Band } from "widgets.slint";
+import { Tokens } from "tokens.slint";
+
+export component TargetsPage inherits Rectangle {
+    VerticalLayout {
+        padding: 12px;
+        padding-bottom: Tokens.band-h + Tokens.band-bottom + 10px;   // the band floats over this
+        spacing: 6px;
+        Heading { text: "tap rows to toggle, then START"; }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                width: parent.width;
+                spacing: 2px;
+                for r[i] in State.rows: ListRow {
+                    text: r.label;
+                    detail: r.available ? r.note : (r.note != "" ? r.note : "not available");
+                    chosen: r.checked;
+                    clicked => { if (r.available) { State.toggle-row(i); } }
+                }
+            }
+        }
+    }
+    Band {
+        x: 12px; width: parent.width - 24px;
+        y: parent.height - Tokens.band-bottom - Tokens.band-h;
+        label: "START";
+        clicked => { State.start(); }
+    }
+}

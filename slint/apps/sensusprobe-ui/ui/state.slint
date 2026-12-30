@@ -1,9 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// What the app knows. Pages stand under an `if` and are made anew each time they open, so nothing that must last can live in them.
-// src/lib.rs fills this in at the start and connects the callbacks.
+// What the app knows. Pages stand under an `if` and are made anew each time they
+// open, so nothing that must last lives in them. src/lib.rs + src/engine.rs fill
+// this in; the shape mirrors the shipped app's ui_snapshot + g_probe_* globals,
+// so a later real engine over FFI fills the same fields (see engine.rs).
+// State values are the shipped g_probe_state: 0 idle, 1 scanning, 2 done,
+// 3 cancelled, 4 targets-picker, 5 capture.
+
+export struct SpRow {
+    label: string,        // the full picker wording, verbatim from the shipped app
+    checked: bool,
+    available: bool,      // fail-visible: unchecked with a reason, never silent
+    note: string,         // "!space" / no-geometry reason, shown as the detail line
+}
+
 export global State {
-    in-out property <int> taps;
-    in-out property <string> name;
-    callback save-taps(int);
-    callback save-name(string);
+    in-out property <int> state: 1;
+    in-out property <int> step;
+    in-out property <int> total;
+    in-out property <int> session-perm;         // 0..1000, the engine's single-value write
+    in-out property <int> file-perm;            // 0..1000
+    in-out property <int> eta: -1;              // engine vocabulary: -1 unknown, 999 capped
+    in-out property <[SpRow]> rows;
+    in-out property <string> status;            // engine-narrated, "\n" splits the lines
+    in-out property <string> result;
+
+    callback toggle-row(int);
+    callback start();
+    callback cancel();
+    callback again();                           // mock-era: back to the picker after a run
 }

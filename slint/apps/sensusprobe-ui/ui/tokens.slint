@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Design-time tokens: the few numbers and colors this app pins by field evidence.
+// The look (mode/accent/corners) stays the kit's Look global - this file is only
+// what must NOT change when the look does.
+
+export global Tokens {
+    // The one-control band (START / CANCEL). Device-px derivation, carried over
+    // from the shipped app's sp.h RA/RC amendments: this unit's digitizer
+    // demonstrably under-reports near the bottom edge (nothing above y~822 ever
+    // missed; 840+ misses), so the button must land in the proven window
+    // 770..876. On the full screen the content area is 748x856 device at top 56:
+    //   band top    = 56 + (489 - 21 - 51) * 1.75 = 785  device
+    //   band bottom = 56 + (489 - 21)       * 1.75 = 875  device   -> inside the window
+    // (the tile view shows no band: its one control is a centered "Open").
+    out property <length> band-h: 51px;         // 90 device px / 1.75
+    out property <length> band-bottom: 21px;    // 36.75 device px / 1.75
+
+    // progress bar colors from the shipped PaintStatus (RGB565-safe)
+    out property <color> session: #9678fa;      // session bar, purple
+    out property <color> file: #60a5fa;         // per-file bar, blue
+}

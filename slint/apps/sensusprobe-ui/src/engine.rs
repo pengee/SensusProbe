@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! THE SEAM. Today: a deterministic mock that replays the QZ car's session
+//! shapes (fixture geometry below). Later, the ported C capture engine speaks
+//! through the same fields - the Snapshot contract is state.slint + these
+//! narration strings, nothing else may cross. All of this runs on the GUI
+//! thread (shell.rs rule); the real engine will add a worker behind `poll`.
+//!
+//! Fixture = the 2026-12-27 QZ field run: DSK0 13434880 sectors x 512,
+//! tail from LBA 10747904, NOR DRF1 device 12582912 B, parts of 256 MiB.
+//! The mock is deliberately honest about shape: subsume at START, CANCEL only
+//! at file boundaries, verify pass counted into the session, capture.txt only
+//! from a cap32 plan (the integrity rule), fail-visible unavailable rows.
+
+use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
+use core::cell::RefCell;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use crate::model::{self as m, row_b};
+use crate::shell::{log, now};
+use crate::status;
+use crate::{Main, SpRow, State};
+
+// timeline of the mock, ms
+const SCAN_MS: u32 = 1200;
+const HARVEST_MS: u32 = 1000; // KEYS consent walk
+const REPORT_MS: u32 = 500;
+const CAPTURE_MS: u32 = 8000;
+const NARRATE_MS: u32 = 400; // ~ the C's per-16-MiB rhythm, time-compressed
+
+const NOR_BYTES: u64 = 12582912;
+const SECTORS: u32 = 13434880; // 3.2 DSK0
+const BPS: u32 = 512;
+const PART_BYTES: u64 = 256 * 0x100000;
+
+#[derive(PartialEq, Clone, Copy)]
+enum Phase { Scan, Harvest, Report, Capture, Done }
+
+struct RowData { label: String, checked: bool, available: bool, note: String }
+
+struct Engine {
+    phase: Phase,
+    phase_at: u32,          // tick the phase started
+    state: i32,             // the exposed g_probe_state value
+    rows: Vec<RowData>,
+    files: Vec<(String, u64)>,   // the closed-set roster, in step order
+    cum: Vec<u64>,          // running totals, cum[i] = end of file i
+    sess_total: u64,
+    sess_done: u64,
+    cur: usize,             // index into files
+    step_total: usize,
+    abort: bool,
+    narrated_at: u32,
+    status: String,
+    result: String,
+}
+
+impl Engine {
+    fn new() -> Engine {
+        // QZ fixture rows, wording verbatim from probe.c build_picker_rows;
+        // forensics was empty in the field -> unchecked, unavailable.
+        let emmc_bytes = SECTORS as u64 * BPS as u64;
+        let tail_bytes = m::spui_tail_range(SECTORS, BPS).map(|(_, b)| b).unwrap_or(0);
+        let parts = (emmc_bytes + PART_BYTES - 1) / PART_BYTES;
+        let rows = vec![
+            RowData { label: "NOR DRF1 full device 12MiB".into(), checked: true, available: true, note: String::new() },
+            RowData {
+                label: format!("eMMC DSK0 {}->emmc-000..{}", status::fmt_hsize(emmc_bytes), parts - 1),
+                checked: true, available: true, note: String::new(),
+            },
+            RowData {
+                label: format!("SWDL tail {} (subset eMMC)", status::fmt_hsize(tail_bytes)),
+                checked: true, available: true, note: String::new(),
+            },
+            RowData { label: "Backup keys (walks @START)".into(), checked: true, available: true, note: String::new() },
+            RowData { label: "Forensics nothing harvested".into(), checked: false, available: false, note: String::new() },
+        ];
+        Engine {
+            phase: Phase::Scan, phase_at: now(), state: 1, rows,
+            files: Vec::new(), cum: Vec::new(), sess_total: 0, sess_done: 0,
+            cur: 0, step_total: 0, abort: false, narrated_at: 0,
+            status: "scanning the unit...".into(), result: String::new(),
+        }
+    }
+
+    fn mask(&self) -> i32 {
+        let mut mask = 0;
+        for (i, r) in self.rows.iter().enumerate() {
+            if r.checked { mask |= row_b(i as i32); }
+        }
+        mask
+    }
+
+    fn set_checked(&mut self, i: usize, on: bool) {
+        self.rows[i].checked = on;
+    }
+
+    fn start(&mut self) {
+        let mask = self.mask();
+        let next = m::spui_state_next(self.state, m::SPUI_EV_START, m::SPUI_CAP_PICK, mask);
+        if next == self.state {
+            return; // nothing selected: the picker stays (the tap is the answer)
+        }
+        // START order, as the C: subsume first and write the mask back visibly,
+        // then the free-space gate sees the subsumed mask, then the phase run.
+        let plan = m::spui_plan(mask);
+        let mask = m::spui_subsume(mask);
+        if mask != self.mask() {
+            self.set_checked(m::SP_ROW_TAIL as usize, false);
+            self.rows[m::SP_ROW_TAIL as usize].note = "inside eMMC".into();
+        }
+        let row_bytes = self.row_bytes();
+        let (kept, dropped) = m::spui_space_trim(&row_bytes, mask, 32 * 0x10000000);
+        for i in [m::SP_ROW_NOR, m::SP_ROW_EMMC, m::SP_ROW_TAIL] {
+            if dropped & row_b(i) != 0 {
+                self.set_checked(i as usize, false);
+                self.rows[i as usize].note = "!space".into();
+            }
+        }
+        self.abort = false;
+        self.sess_done = 0;
+        self.cur = 0;
+        self.result = String::new();
+        if kept & row_b(m::SP_ROW_KEYS) != 0 {
+            self.phase = Phase::Harvest;
+            self.status = "harvesting backup keys (picker consent)...".into();
+        } else {
+            self.phase = Phase::Report;
+            self.status = "writing report...".into();
+        }
+        self.phase_at = now();
+        self.state = next;
+        if plan == m::SPUI_PLAN_NONE {
+            // export rows only: no raw lane, the export pass alone answers
+            self.files = Vec::new();
+        } else {
+            self.files = roster(kept, plan);
+        }
+        self.cum = Vec::new();
+        let mut run = 0;
+        for (_, b) in self.files.iter() { run += b; self.cum.push(run); }
+        self.sess_total = run;
+        self.step_total = self.files.len();
+    }
+
+    fn row_bytes(&self) -> [u64; m::SPUI_ROWS as usize] {
+        let emmc = SECTORS as u64 * BPS as u64;
+        let tail = m::spui_tail_range(SECTORS, BPS).map(|(_, b)| b).unwrap_or(0);
+        [NOR_BYTES, emmc, tail, 2 * 0x100000, 0]
+    }
+
+    fn cancel(&mut self) {
+        if m::spui_state_next(self.state, m::SPUI_EV_CANCEL, m::SPUI_CAP_PICK, 0) != self.state {
+            self.abort = true;
+            if self.phase == Phase::Capture {
+                // C in ui_on_tap: the honored place is the next file boundary
+                self.status = "capture: cancelling at next file boundary...".into();
+            } else {
+                self.state = 3;
+                self.phase = Phase::Done;
+                self.result = "Cancelled before capture - harvested data stays in the data dir".into();
+            }
+        }
+    }
+
+    fn again(&mut self) {
+        for r in self.rows.iter_mut() {
+            if r.available { r.checked = true; }
+            r.note = String::new();
+        }
+        self.state = m::SP_ST_TARGETS;
+        self.phase = Phase::Scan; // replay the scan for the next scene
+        self.phase_at = now();
+        self.status = "scanning the unit...".into();
+        self.result = String::new();
+        self.sess_done = 0;
+        self.sess_total = 0;
+        self.abort = false;
+    }
+
+    fn elapsed(&self) -> u32 { now().wrapping_sub(self.phase_at) }
+
+    fn tick(&mut self) {
+        match self.phase {
+            Phase::Scan => {
+                if self.elapsed() >= SCAN_MS {
+                    self.state = m::spui_state_next(1, m::SPUI_EV_SCAN_DONE, m::SPUI_CAP_PICK, 0);
+                    self.phase = Phase::Done; // waiting on the picker / finished
+                }
+            }
+            Phase::Harvest => {
+                if self.abort {
+                    self.state = 3;
+                    self.phase = Phase::Done;
+                    self.result = "Cancelled before capture - harvested data stays in the data dir".into();
+                } else if self.elapsed() >= HARVEST_MS {
+                    self.phase = Phase::Report;
+                    self.phase_at = now();
+                    self.status = "writing report...".into();
+                }
+            }
+            Phase::Report => {
+                if self.elapsed() >= REPORT_MS {
+                    if self.files.is_empty() {
+                        self.state = 2;
+                        self.phase = Phase::Done;
+                        self.sess_done = 1;
+                        self.sess_total = 1;
+                        self.result = "Exported sensusprobe (2 files, verified)".into();
+                    } else {
+                        self.phase = Phase::Capture;
+                        self.phase_at = now();
+                        self.narrated_at = now();
+                    }
+                }
+            }
+            Phase::Capture => {
+                let t = self.elapsed();
+                self.sess_done = ((self.sess_total as u64 * t as u64) / CAPTURE_MS as u64)
+                    .min(self.sess_total);
+                // walk the file pointer; CANCEL is honoured at boundaries only,
+                // exactly like cap32's cap_cancelled check between files
+                while self.cur < self.files.len() && self.sess_done >= self.cum[self.cur] {
+                    if self.abort {
+                        self.state = 3;
+                        self.phase = Phase::Done;
+                        self.result = "Cancelled at file boundary - complete files stay".into();
+                        return;
+                    }
+                    self.cur += 1;
+                    self.narrate(true);
+                }
+                self.narrate(false); // narrate() itself keeps the NARRATE_MS rhythm
+                if self.sess_done >= self.sess_total {
+                    self.cur = self.files.len();
+                    if self.abort {
+                        self.state = 3;
+                        self.result = "Cancelled at file boundary - complete files stay".into();
+                    } else {
+                        self.state = m::spui_state_next(self.state, m::SPUI_EV_CAP_DONE, m::SPUI_CAP_PICK, 0);
+                        self.result = final_result(&self.files);
+                    }
+                    self.phase = Phase::Done;
+                }
+            }
+            Phase::Done => {}
+        }
+    }
+
+    fn narrate(&mut self, force: bool) {
+        if self.phase != Phase::Capture || self.files.is_empty() {
+            return;
+        }
+        if !force && now().wrapping_sub(self.narrated_at) < NARRATE_MS {
+            return;
+        }
+        self.narrated_at = now();
+        let idx = self.cur.min(self.files.len() - 1);
+        let prev = if idx == 0 { 0 } else { self.cum[idx - 1] };
+        let (name, fbytes) = &self.files[idx];
+        let done = self.sess_done - prev;
+        let fp = m::spui_permille(done, *fbytes);
+        let sp = m::spui_permille(self.sess_done, self.sess_total);
+        let eta = m::spui_eta_minutes(self.sess_done, self.sess_total, (self.elapsed() / 1000) as u64);
+        self.status = status::capture_line(
+            &format!("{}/{}: {}", self.cur + 1, self.step_total, name), fp, sp, eta);
+    }
+}
+
+/// The closed-set roster in step order: [nor-full.bin] parts.., verify pass,
+/// capture.txt only from a cap32 plan (integrity rule - a tail run never
+/// produces the marker).
+fn roster(mask: i32, plan: i32) -> Vec<(String, u64)> {
+    let mut files: Vec<(String, u64)> = Vec::new();
+    let emmc = SECTORS as u64 * BPS as u64;
+    if plan == m::SPUI_PLAN_CAP32 {
+        if mask & row_b(m::SP_ROW_NOR) != 0 { files.push(("nor-full.bin".into(), NOR_BYTES)); }
+        for i in 0..(emmc + PART_BYTES - 1) / PART_BYTES {
+            files.push((format!("emmc-{:03}.bin", i), PART_BYTES));
+        }
+        files.push(("verify pass".into(), files.iter().map(|(_, b)| *b).sum()));
+        if m::spui_emits_catalog(mask) { files.push(("capture.txt".into(), 4096)); }
+    } else {
+        let tail = m::spui_tail_range(SECTORS, BPS).map(|(_, b)| b).unwrap_or(0);
+        files.push(("swdl-tail.bin".into(), tail));
+        files.push(("verify pass".into(), tail));
+    }
+    files
+}
+
+fn final_result(files: &[(String, u64)]) -> String {
+    let has_catalog = files.iter().any(|(n, _)| n == "capture.txt");
+    let data = files.iter().filter(|(n, _)| n != "capture.txt" && n != "verify pass").count();
+    if has_catalog {
+        format!("Capture OK: sensusprobe dir ({} files + capture.txt, verified)", data)
+    } else {
+        format!("Tail OK: swdl-tail.bin (verified)")
+    }
+}
+
+/* ---- the GUI-thread slot + the push-only-if-changed sync into Slint ---- */
+
+struct Cache {
+    state: i32, step: i32, total: i32, sperm: i32, fperm: i32, eta: i32,
+    status: String, result: String,
+    rows: Vec<(String, bool, bool, String)>,
+}
+
+struct AppEngine { eng: RefCell<Engine>, view: RefCell<Cache>, model: Rc<VecModel<SpRow>> }
+struct Slot(RefCell<Option<Rc<AppEngine>>>);
+unsafe impl Sync for Slot {} // one thread only, as everywhere in shell.rs
+static SLOT: Slot = Slot(RefCell::new(None));
+fn engine() -> Option<Rc<AppEngine>> { SLOT.0.borrow().clone() }
+
+fn sync(ui: &Main) {
+    let Some(app) = engine() else { return };
+    let e = app.eng.borrow();
+    let s = ui.global::<State>();
+    let v = &mut *app.view.borrow_mut();
+    if v.state != e.state { s.set_state(e.state); v.state = e.state; }
+    let step = e.cur as i32 + 1;
+    if v.step != step || v.total != e.step_total as i32 {
+        s.set_step(step);
+        s.set_total(e.step_total as i32);
+        v.step = step; v.total = e.step_total as i32;
+    }
+    let sp = m::spui_permille(e.sess_done, e.sess_total);
+    let fp = if e.files.is_empty() || e.cur >= e.files.len() { 0 }
+        else { let prev = if e.cur == 0 { 0 } else { e.cum[e.cur - 1] }; m::spui_permille(e.sess_done - prev, e.files[e.cur].1) };
+    let eta = if e.phase == Phase::Capture {
+        m::spui_eta_minutes(e.sess_done, e.sess_total, (e.elapsed() / 1000) as u64)
+    } else { -1 };
+    if v.sperm != sp { s.set_session_perm(sp); v.sperm = sp; }
+    if v.fperm != fp { s.set_file_perm(fp); v.fperm = fp; }
+    if v.eta != eta { s.set_eta(eta); v.eta = eta; }
+    if v.status != e.status { s.set_status(SharedString::from(e.status.as_str())); v.status = e.status.clone(); }
+    if v.result != e.result { s.set_result(SharedString::from(e.result.as_str())); v.result = e.result.clone(); }
+    for (i, r) in e.rows.iter().enumerate() {
+        let now = (r.label.clone(), r.checked, r.available, r.note.clone());
+        if v.rows.get(i) != Some(&now) {
+            app.model.set_row_data(i, SpRow {
+                label: SharedString::from(r.label.as_str()),
+                checked: r.checked,
+                available: r.available,
+                note: SharedString::from(r.note.as_str()),
+            });
+            if v.rows.len() == i { v.rows.push(now); } else { v.rows[i] = now; }
+        }
+    }
+}
+
+/// Runs only from AppHooks::start (GUI thread, before the first frame).
+pub fn init(ui: &Main) {
+    let app = Rc::new(AppEngine { eng: RefCell::new(Engine::new()), view: RefCell::new(Cache {
+        state: -1, step: -1, total: -1, sperm: -1, fperm: -1, eta: -99,
+        status: String::new(), result: String::new(), rows: Vec::new(),
+    }), model: Rc::new(VecModel::default()) });
+    {
+        let e = app.eng.borrow();
+        for r in e.rows.iter() {
+            app.model.push(SpRow {
+                label: SharedString::from(r.label.as_str()), checked: r.checked,
+                available: r.available, note: SharedString::from(r.note.as_str()),
+            });
+        }
+    }
+    ui.global::<State>().set_rows(ModelRc::from(app.model.clone()));
+    *SLOT.0.borrow_mut() = Some(app);
+    log("[engine] mock: QZ fixture (DSK0 6560MiB, tail 1312MiB, NOR 12MiB)");
+
+    let w = ui.as_weak();
+    ui.global::<State>().on_toggle_row(move |i| {
+        let (Some(ui), Some(app)) = (w.upgrade(), engine()) else { return };
+        let idx = i as usize;
+        {
+            let mut e = app.eng.borrow_mut();
+            if idx < e.rows.len() && e.rows[idx].available && e.state == m::SP_ST_TARGETS {
+                let on = !e.rows[idx].checked;
+                e.set_checked(idx, on);
+            }
+        }
+        sync(&ui);
+    });
+    let w = ui.as_weak();
+    ui.global::<State>().on_start(move || {
+        let (Some(ui), Some(app)) = (w.upgrade(), engine()) else { return };
+        app.eng.borrow_mut().start();
+        sync(&ui);
+    });
+    let w = ui.as_weak();
+    ui.global::<State>().on_cancel(move || {
+        let (Some(ui), Some(app)) = (w.upgrade(), engine()) else { return };
+        app.eng.borrow_mut().cancel();
+        sync(&ui);
+    });
+    let w = ui.as_weak();
+    ui.global::<State>().on_again(move || {
+        let (Some(ui), Some(app)) = (w.upgrade(), engine()) else { return };
+        app.eng.borrow_mut().again();
+        sync(&ui);
+    });
+    sync(ui);
+}
+
+pub fn tick(ui: &Main) {
+    let Some(app) = engine() else { return };
+    app.eng.borrow_mut().tick();
+    sync(ui);
+}

@@ -4,8 +4,11 @@
 //! against each other. Runs via ihu_look.rust (plain `rustc --test`, no Cargo,
 //! no Slint) - the model must stay portable core-only Rust for that.
 
+extern crate alloc;
 #[path = "../src/model.rs"]
 mod model;
+#[path = "../src/status.rs"]
+mod status;
 use model::*;
 
 const TT: i32 = 318; // fake tile.top() (IHU_NEW)
@@ -160,6 +163,49 @@ fn ui_space_trim() {
     assert_eq!((kept, dropped), (0, row_b(SP_ROW_TAIL)), "space: 2MiB margin enforced (1313MiB free refuses 1312MiB tail)");
     let (kept, dropped) = spui_space_trim(&rb, 7, 0x100000);
     assert_eq!((kept, dropped), (0, 7), "space: tiny stick unchecks every raw row");
+}
+
+// ---- the narrator: golden strings from the shipped capture.c / probe.c ----
+// These are the anti-drift defence: while the mock narrates, it must say what
+// the car-proven C says; when the real engine arrives, the same goldens become
+// the parity check against a replayed field log.
+#[test]
+fn status_goldens() {
+    assert_eq!(status::eta_text(-1), "ETA ...", "eta: not computable yet");
+    assert_eq!(status::eta_text(31), "ETA ~31 min", "eta: exact");
+    assert_eq!(status::eta_text(999), "ETA >16h", "eta: beyond display range");
+    assert_eq!(
+        status::capture_line("12/27: emmc-011.bin", 432, 381, 31),
+        "capturing 12/27: emmc-011.bin 43%\nsession 38%  ETA ~31 min",
+        "RD two-line form, verbatim from capture.c cap_file_progress"
+    );
+    assert_eq!(
+        status::capture_line("1/29: nor-full.bin", 0, 0, -1),
+        "capturing 1/29: nor-full.bin 0%\nsession 0%  ETA ...",
+        "first file, no rate yet"
+    );
+    assert_eq!(
+        status::capture_line("29/29: capture.txt", 1000, 1000, 999),
+        "capturing 29/29: capture.txt 100%\nsession 100%  ETA >16h",
+        "final step, capped eta"
+    );
+    // fmt_hsize: whole MiB / KiB / B, probe.c rules
+    assert_eq!(status::fmt_hsize(12582912), "12MiB", "hsize: NOR device");
+    assert_eq!(status::fmt_hsize(0x3FFFFF), "3MiB", "hsize: truncating MiB");
+    assert_eq!(status::fmt_hsize(0x400), "1KiB", "hsize: KiB floor");
+    assert_eq!(status::fmt_hsize(0x3FF), "1023B", "hsize: below KiB");
+    // picker row wording the engine fixture must keep (probe.c build_picker_rows)
+    let emmc = 13434880u64 * 512;
+    assert_eq!(
+        alloc::format!("eMMC DSK0 {}->emmc-000..{}", status::fmt_hsize(emmc), (emmc + 0x10000000 - 1) / 0x10000000 - 1),
+        "eMMC DSK0 6560MiB->emmc-000..25",
+        "row: QZ 3.2 eMMC label, parts from 256MiB byte-ceil"
+    );
+    assert_eq!(
+        alloc::format!("SWDL tail {} (subset eMMC)", status::fmt_hsize(1375731712)),
+        "SWDL tail 1312MiB (subset eMMC)",
+        "row: QZ tail label"
+    );
 }
 
 // ---- ST_* machine with fake scan results ----

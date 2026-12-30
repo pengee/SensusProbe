@@ -35,17 +35,32 @@ def kept(d, name):
     return max(files, key=lambda b: struct.unpack('<I', b[4:8]))[16:].decode() if files else None
 
 
-# ---- the app's own scenes: add one for each thing the app does ----
-# name -> steps; then optionally: files before the start, what must be saved after it (None: nothing), arguments for the simulator such as ('--date', '2027-01-31')
+# ---- the app's own scenes: one per thing the app does ----
+# name -> steps; then optionally: files before the start, what must be saved
+# after it, simulator arguments. Mock timeline (engine.rs): scan 1.2 s,
+# harvest 1.0 s, report 0.5 s, capture 8.0 s. expect waits up to 3 s itself.
+TAIL = 'SWDL tail 1312MiB (subset eMMC)'
 SCENES = {
-    'tile': (['tile', 'look', 'tap Open', 'expect A name'],),
-    'taps': (['full', 'tap Tap', 'tap Tap', 'expect 2', 'look', 'tile', 'expect 2'], {}, {'taps': '2'}),
-    'name': (['full', 'tap A name', 'type Åsa 2', 'look', 'tap Done', 'look done'], {}, {'name': 'Åsa 2'}),
-    'settings': (['full', 'tap Settings', 'look', 'tap Light', 'look light', 'tap Night', 'tap Orange', 'look night'], {}, {'look': '2 1 0'}),
-    'again': (['full', 'expect 41', 'expect Eva', 'look'], {'taps.a': saved('41'), 'name.a': saved('Eva'), 'look.a': saved('1 2 0')}),
-    'no-disk': (['full', 'tap Tap', 'wait 1', 'expect 1', 'tap Settings', 'tap Light', 'look'], {}, {'taps': None}, ('--fail', 'disk')),
-    # files of an older version, or damaged ones, must not keep the app from starting
-    'junk': (['full', 'expect 0', 'look'], {'taps.a': saved('many'), 'name.a': b'IHU1' + b'\xff' * 30, 'look.a': saved('9 9 9')}),
+    # the picker: all five rows visible (QZ amendment), toggling works both ways
+    'picker': (['full', 'expect tap rows to toggle', 'look picker',
+                f'tap {TAIL}', f'expect-off {TAIL}',
+                f'tap {TAIL}', f'expect-on {TAIL}'],),
+    # the empty Forensics row: fail-visible, stays unchecked when tapped
+    'no-forensics': (['full', 'tap Forensics nothing harvested', 'expect-off Forensics nothing harvested'],),
+    # the happy path: START -> consent harvest -> report -> capture -> done;
+    # the subsumed tail stays unchecked when you come back (mask written back)
+    'session': (['full', 'tap START', 'expect harvesting backup keys', 'wait 2', 'expect capturing',
+                 'wait 7', 'expect Capture OK', 'look done',
+                 'tap New run', 'expect tap rows to toggle', f'expect-off {TAIL}'],),
+    # CANCEL is honoured at the next file boundary, never mid-file (cap32 rule)
+    'cancel': (['full', 'tap START', 'wait 3', 'tap CANCEL', 'expect cancelling',
+                'wait 2', 'expect Cancelled', 'look cancelled'],),
+    # nothing selected: START keeps the picker - two taps on two screens is the confirm
+    'nothing': (['full', 'tap NOR DRF1 full device 12MiB', 'tap eMMC DSK0 6560MiB->emmc-000..25',
+                 f'tap {TAIL}', 'tap Backup keys (walks @START)', 'expect-off NOR DRF1 full device 12MiB',
+                 'tap START', 'expect tap rows to toggle'],),
+    # the open tile: glance, and the one Open control takes you into the flow
+    'tile': (['tile', 'look tile', 'tap Open', 'expect tap rows to toggle'],),
 }
 
 

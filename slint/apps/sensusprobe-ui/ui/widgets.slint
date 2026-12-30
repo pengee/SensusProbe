@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The two pieces the kit lacks: a per-mille bar and the full-width control band.
+// Own drawing is sanctioned by SKILL.md for exactly this ("own drawing is for
+// what it lacks"). Both carry a Tag so the simulator sees them by name.
+
+import { Tag, Theme } from "kit/theme.slint";
+import { Tokens } from "tokens.slint";
+
+// A 0..1000 progress bar. The engine reports per-mille as a single number, so a
+// wording bug can never corrupt what this shows.
+export component PermilleBar inherits Rectangle {
+    in property <int> perm;                     // 0..1000
+    in property <brush> fill;
+    in property <string> name;                  // "session" / "file", for tests
+    height: 12px;
+    border-radius: 6px;
+    background: Theme.track;
+    Tag { kind: "bar"; name: root.name; value: "" + root.perm; }
+    Rectangle {
+        y: 0; height: 100%;
+        width: clamp(0px, parent.width * root.perm / 1000, parent.width);
+        border-radius: 6px;
+        background: root.fill;
+    }
+}
+
+// The one control of a screen (RC field doctrine: the picker shows only START,
+// the running screen only CANCEL - the CANCEL's presence is itself "it started").
+// Geometry from Tokens: bottom-anchored inside the digitizer-proven window.
+export component Band inherits Rectangle {
+    in property <string> label;                 // "START" or "CANCEL" - the test handle
+    in property <bool> danger;
+    callback clicked();
+    height: Tokens.band-h;
+    border-radius: Theme.corner;
+    background: touch.pressed ? Theme.track : root.danger ? Theme.bad : Theme.good;
+    animate background { duration: 150ms; }
+    Text {
+        horizontal-alignment: center; vertical-alignment: center;
+        text: root.label;
+        color: #000000;                         // both good and bad hold 4.5:1 against black
+        font-size: 20px; font-weight: 600;
+    }
+    Tag { kind: "button"; name: root.label; }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}

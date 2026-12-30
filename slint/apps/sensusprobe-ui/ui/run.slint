@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Capture in progress: the engine-narrated status lines (they wrap - the
+// shipped painter's 42-char truncation that ate the ETA cannot exist here),
+// the session bar over the per-file bar, and ONLY a CANCEL band. CANCEL acts
+// at the next file boundary (a started file always completes and verifies);
+// no confirm dialog - the RC field run proved the honest affordance is enough.
+
+import { Body } from "kit/kit.slint";
+import { State } from "state.slint";
+import { Band, PermilleBar } from "widgets.slint";
+import { Tokens } from "tokens.slint";
+
+export component RunPage inherits Rectangle {
+    VerticalLayout {
+        padding: 12px;
+        padding-bottom: Tokens.band-h + Tokens.band-bottom + 10px;
+        spacing: 10px;
+        Body { text: State.status; }
+        PermilleBar { name: "session"; perm: State.session-perm; fill: Tokens.session; }
+        PermilleBar { name: "file"; perm: State.file-perm; fill: Tokens.file; height: 8px; }
+    }
+    Band {
+        x: 12px; width: parent.width - 24px;
+        y: parent.height - Tokens.band-bottom - Tokens.band-h;
+        label: "CANCEL"; danger: true;
+        clicked => { State.cancel(); }
+    }
+}

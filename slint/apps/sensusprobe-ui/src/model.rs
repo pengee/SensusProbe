@@ -6,6 +6,9 @@
 //! on a PC (ihu_look.rust). The provenance comments carried over on purpose -
 //! these numbers are field evidence (QY dead arrows, QZ START, RA/RB/RC), not
 //! taste. Geometry is device px on the 768x1024 surface, y from the tile top.
+#![allow(dead_code)] // the tap oracle and geometry stay ported: greppable reference
+                     // for the band placement lock and for FfiEngine remapped taps,
+                     // and tests/unit.rs runs every one of them.
 
 pub const SPUI_ROWS: i32 = 5;
 pub const SPUI_VISIBLE: i32 = SPUI_ROWS; // QZ: all rows visible, scroll retired (QY dead-arrow finding)
