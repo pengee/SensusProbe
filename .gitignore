@@ -11,3 +11,4 @@ tools/host_out/
 host_out/
 *.obj
 img.jpg
+ci-artifacts/

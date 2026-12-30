@@ -1,0 +1,33 @@
+{
+  "_comment": "SensusProbe UI prototype (Slint, PackageID 0x86) USB package spec (vbf-usb-pack). Same dest form as the proven 0x82/0x83 specs; coexists on a unit with the field 0x82. File list = exactly what the kit-built ManifestFile.ini names (IconPath app_pane.png, IconPathOTA icon.png, IconPathMinimized mini.png, AppIcon tile.png). Files staged from the CI 'package' artifact (run 52805932364 -> ci-artifacts/dist/). Version letters: prototype series S*; production ledger QA..RH used, never reuse.",
+  "dest": "HDD4\\z\\..\\..\\HDD3\\Qt\\0x00000086\\app\\",
+  "part_number": "32218469",
+  "version": "SA",
+  "ecu_address": "0x1201",
+  "files": [
+    {
+      "name": "ManifestFile.ini",
+      "path": "ci-artifacts/dist/ManifestFile.ini"
+    },
+    {
+      "name": "sensusprobeui.exe",
+      "path": "ci-artifacts/dist/sensusprobeui.exe"
+    },
+    {
+      "name": "icon.png",
+      "path": "ci-artifacts/dist/icon.png"
+    },
+    {
+      "name": "app_pane.png",
+      "path": "ci-artifacts/dist/app_pane.png"
+    },
+    {
+      "name": "mini.png",
+      "path": "ci-artifacts/dist/mini.png"
+    },
+    {
+      "name": "tile.png",
+      "path": "ci-artifacts/dist/tile.png"
+    }
+  ]
+}
