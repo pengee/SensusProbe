@@ -1,0 +1,44 @@
+# The slint-ui branch: SensusProbe's UI rebuilt on Slint (sensus-kit), mock engine first.
+# Mirrors kit/.github/workflows/app.yml (that reusable workflow assumes an app at the
+# repository root; ours lives in slint/apps/sensusprobe-ui beside the current app tree),
+# so the steps are written out with explicit paths. Fedora 45 container: the pinned
+# toolchain - "another clang may make another program" (kit AGENTS.md).
+name: Probe UI
+on:
+  push:
+    branches: [slint-ui]
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: probe-ui-${{ github.ref }}, cancel-in-progress: true }
+defaults: { run: { shell: bash } }
+env: { LIBGL_ALWAYS_SOFTWARE: "1" }
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:45
+    timeout-minutes: 30
+    steps:
+      # the container has no git, and without it the checkout takes no submodule
+      - run: dnf -y -q install git && git config --global --add safe.directory '*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, submodules: true }
+      - uses: ./slint/kit/.github/actions/setup
+      - run: make -C slint/kit/OpenIHU/sdk libs
+      - run: make -C slint/apps/sensusprobe-ui
+      - run: cd slint/apps/sensusprobe-ui && xvfb-run -a -s '-screen 0 1024x1200x24' make test
+      - name: The program
+        run: |
+          { echo '| program | SHA-256 | kit |'; echo '|---|---|---|'
+            sha256sum slint/apps/sensusprobe-ui/build/pkg/*.exe | awk -v k="$(git rev-parse --short=12 slint/kit)" '{print "| " $2 " | " $1 " | " k " |"}'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: make -C slint/apps/sensusprobe-ui dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: package, path: slint/apps/sensusprobe-ui/dist/*.zip, retention-days: 30 }
+      - name: The screens of the run
+        if: always()
+        run: |
+          { for f in slint/apps/sensusprobe-ui/build/test/*/log.txt; do echo "## ${f}"; grep -E '^\[see\]|MISTAKE' "${f}" | tail -40; done; } | tail -c 400k >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: failed, path: slint/apps/sensusprobe-ui/build/test, retention-days: 7 }

@@ -1,0 +1,3 @@
+[submodule "slint/kit"]
+	path = slint/kit
+	url = https://github.com/AYastrebov/sensus-kit
