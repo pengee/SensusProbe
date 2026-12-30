@@ -20,9 +20,9 @@ import ihu_look  # noqa: E402
 # 40 % of the session lands ~3.2 s into the capture leg; 'session 4' matches 40..49 %.
 MOMENTS = {
     'tile': ['tile', 'look tile'],
-    'picker': ['full', 'expect tap rows to toggle', 'look picker'],
-    'capture': ['full', 'expect tap rows to toggle', 'tap START', 'wait 4', 'expect capturing', 'expect session 4', 'look capture'],
-    'done': ['full', 'expect tap rows to toggle', 'tap START', 'wait 4', 'expect capturing', 'wait 6', 'expect Capture OK', 'look done'],
+    'picker': ['full', 'expect NOR DRF1 full device 12MiB', 'look picker'],
+    'capture': ['full', 'expect NOR DRF1 full device 12MiB', 'tap START', 'wait 4', 'expect capturing', 'expect session 4', 'look capture'],
+    'done': ['full', 'expect NOR DRF1 full device 12MiB', 'tap START', 'wait 4', 'expect capturing', 'wait 6', 'expect Capture OK', 'look done'],
 }
 
 shutil.rmtree(out, ignore_errors=True)

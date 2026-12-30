@@ -41,31 +41,32 @@ def kept(d, name):
 # after it, simulator arguments. Mock timeline (engine.rs): scan 1.2 s,
 # harvest 1.0 s, report 0.5 s, capture 8.0 s. expect waits up to 3 s itself.
 TAIL = 'SWDL tail 1312MiB (subset eMMC)'
+READY = 'NOR DRF1 full device 12MiB'   # picker-ready anchor: the first row's label
 SCENES = {
     # the picker: all five rows visible (QZ amendment), toggling works both ways
-    'picker': (['full', 'expect tap rows to toggle', 'look picker',
+    'picker': (['full', f'expect {READY}', 'look picker',
                 f'tap {TAIL}', f'expect-off {TAIL}',
                 f'tap {TAIL}', f'expect-on {TAIL}'],),
     # the empty Forensics row: fail-visible, stays unchecked when tapped
-    'no-forensics': (['full', 'expect tap rows to toggle', 'tap Forensics nothing harvested', 'expect-off Forensics nothing harvested'],),
+    'no-forensics': (['full', f'expect {READY}', 'tap Forensics nothing harvested', 'expect-off Forensics nothing harvested'],),
     # the happy path: START -> consent harvest -> report -> capture -> done;
     # the subsumed tail stays unchecked when you come back (mask written back)
-    'session': (['full', 'expect tap rows to toggle', 'tap START', 'expect harvesting backup keys',
+    'session': (['full', f'expect {READY}', 'tap START', 'expect harvesting backup keys',
                  'wait 2', 'expect capturing', 'wait 7', 'expect Capture OK', 'look done',
-                 'tap New run', 'expect tap rows to toggle', f'expect-off {TAIL}'],),
+                 'tap New run', f'expect {READY}', f'expect-off {TAIL}'],),
     # CANCEL is honoured at the next file boundary, never mid-file (cap32 rule).
     # The 'cancelling' notice is a transient under mock compression (boundaries
     # are ~150 ms apart, not the real ~20 s) - the Cancelled outcome proves the
     # boundary honour; the notice wording itself is engine + golden territory.
-    'cancel': (['full', 'expect tap rows to toggle', 'tap START', 'wait 3', 'tap CANCEL',
+    'cancel': (['full', f'expect {READY}', 'tap START', 'wait 3', 'tap CANCEL',
                 'expect Cancelled at file boundary', 'look cancelled'],),
-    # nothing selected: START keeps the picker - two taps on two screens is the confirm
-    'nothing': (['full', 'expect tap rows to toggle',
+    # nothing selected: START keeps the picker (the START band is still there)
+    'nothing': (['full', f'expect {READY}',
                  'tap NOR DRF1 full device 12MiB', 'tap eMMC DSK0 6560MiB->emmc-000..25',
                  f'tap {TAIL}', 'tap Backup keys (walks @START)', 'expect-off NOR DRF1 full device 12MiB',
-                 'tap START', 'expect tap rows to toggle'],),
+                 'tap START', 'expect START'],),
     # the open tile: glance, and the one Open control takes you into the flow
-    'tile': (['tile', 'look tile', 'tap Open', 'expect tap rows to toggle'],),
+    'tile': (['tile', 'look tile', 'tap Open', 'expect START'],),
 }
 
 
@@ -105,8 +106,8 @@ def band_lock():
     JSON, so it catches Slint scale/placement mistakes, not just the constants."""
     bad = []
     for name, steps, want in (
-        ('band-picker', ['full', 'expect tap rows to toggle', 'look p'], 'START'),
-        ('band-run', ['full', 'expect tap rows to toggle', 'tap START', 'wait 2', 'look r'], 'CANCEL'),
+        ('band-picker', ['full', 'expect NOR DRF1 full device 12MiB', 'look p'], 'START'),
+        ('band-run', ['full', 'expect NOR DRF1 full device 12MiB', 'tap START', 'wait 2', 'look r'], 'CANCEL'),
     ):
         d = out / name
         (d / DATA).mkdir(parents=True)

@@ -24,6 +24,53 @@ export component PermilleBar inherits Rectangle {
     }
 }
 
+// A picker row with an explicit checkbox: the kit's ListRow marks `chosen`
+// with a full accent fill, which reads as "highlighted", not "selected"
+// (user review of the first renders). Dark rows stay dark; the box carries
+// the state, the text is tinted. The "✓" written here is what embeds the
+// glyph into the program - this renderer can only draw what .slint files say.
+export component ProbeRow inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> chosen;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: root.detail != "" ? 60px : 48px;
+    background: touch.pressed && root.enabled ? Theme.track : transparent;
+    Tag { kind: "row"; name: root.text; value: root.detail; on: root.chosen; enabled: root.enabled; }
+    HorizontalLayout {
+        padding-left: 16px; padding-right: 16px; spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 26px; height: 26px;
+                border-radius: 7px;
+                border-width: 2px;
+                border-color: !root.enabled ? Theme.track : root.chosen ? Theme.accent : Theme.dim;
+                background: root.chosen && root.enabled ? Theme.accent : transparent;
+                Text {
+                    horizontal-alignment: center; vertical-alignment: center;
+                    text: root.chosen ? "✓" : "";
+                    color: Theme.on-accent; font-size: 17px; font-weight: 600;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: root.text;
+                color: !root.enabled ? Theme.dim : root.chosen ? Theme.text : Theme.dim;
+                overflow: elide;
+            }
+            if root.detail != "": Text { text: root.detail; color: Theme.dim; font-size: 13px; overflow: elide; }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.track; }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
 // The one control of a screen (RC field doctrine: the picker shows only START,
 // the running screen only CANCEL - the CANCEL's presence is itself "it started").
 // Geometry from Tokens: bottom-anchored inside the digitizer-proven window.
