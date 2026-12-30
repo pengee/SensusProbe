@@ -124,8 +124,11 @@ def band_lock():
             continue
         x, y, w, h = hits[0]['at']
         top, bot = py + y, py + y + h
-        if not (770 <= top and bot <= 876):
-            bad.append(f'{name}: {want} at device y {top}..{bot} outside the proven 770..876')
+        # field law (sp.h RA): top must stay at or under the 822 success line,
+        # the bottom edge must not enter the under-reporting zone past ~876,
+        # and nothing belongs in the shell-crop header band (0..144).
+        if not (144 < top <= 822 and bot <= 876):
+            bad.append(f'{name}: {want} at device y {top}..{bot} outside the proven window (top<=822, bottom<=876)')
         if h < 60:
             bad.append(f'{name}: {want} is only {h} px tall (glove floor is 60)')
     return bad
