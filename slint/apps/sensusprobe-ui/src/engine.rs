@@ -163,10 +163,8 @@ impl Engine {
     }
 
     fn again(&mut self) {
-        for r in self.rows.iter_mut() {
-            if r.available { r.checked = true; }
-            r.note = String::new();
-        }
+        // the corrected mask stands (probe.c writes the subsumed mask back
+        // before any IO): a return to the picker shows what actually ran.
         self.state = m::SP_ST_TARGETS;
         self.phase = Phase::Scan; // replay the scan for the next scene
         self.phase_at = now();

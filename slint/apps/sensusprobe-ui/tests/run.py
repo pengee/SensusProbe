@@ -49,14 +49,18 @@ SCENES = {
     'no-forensics': (['full', 'tap Forensics nothing harvested', 'expect-off Forensics nothing harvested'],),
     # the happy path: START -> consent harvest -> report -> capture -> done;
     # the subsumed tail stays unchecked when you come back (mask written back)
-    'session': (['full', 'tap START', 'expect harvesting backup keys', 'wait 2', 'expect capturing',
-                 'wait 7', 'expect Capture OK', 'look done',
+    'session': (['full', 'expect tap rows to toggle', 'tap START', 'expect harvesting backup keys',
+                 'wait 2', 'expect capturing', 'wait 7', 'expect Capture OK', 'look done',
                  'tap New run', 'expect tap rows to toggle', f'expect-off {TAIL}'],),
-    # CANCEL is honoured at the next file boundary, never mid-file (cap32 rule)
-    'cancel': (['full', 'tap START', 'wait 3', 'tap CANCEL', 'expect cancelling',
-                'wait 2', 'expect Cancelled', 'look cancelled'],),
+    # CANCEL is honoured at the next file boundary, never mid-file (cap32 rule).
+    # The 'cancelling' notice is a transient under mock compression (boundaries
+    # are ~150 ms apart, not the real ~20 s) - the Cancelled outcome proves the
+    # boundary honour; the notice wording itself is engine + golden territory.
+    'cancel': (['full', 'expect tap rows to toggle', 'tap START', 'wait 3', 'tap CANCEL',
+                'expect Cancelled at file boundary', 'look cancelled'],),
     # nothing selected: START keeps the picker - two taps on two screens is the confirm
-    'nothing': (['full', 'tap NOR DRF1 full device 12MiB', 'tap eMMC DSK0 6560MiB->emmc-000..25',
+    'nothing': (['full', 'expect tap rows to toggle',
+                 'tap NOR DRF1 full device 12MiB', 'tap eMMC DSK0 6560MiB->emmc-000..25',
                  f'tap {TAIL}', 'tap Backup keys (walks @START)', 'expect-off NOR DRF1 full device 12MiB',
                  'tap START', 'expect tap rows to toggle'],),
     # the open tile: glance, and the one Open control takes you into the flow
@@ -92,6 +96,40 @@ UNIT = {
     'no-hmi': (['wait 2'], ('--without', 'iviextension.dll'), ('IVIExtension.dll: error', 'state 4', 'first frame')),
 }
 
+def band_lock():
+    """The successor of the shipped host_test.c band locks: START on the picker
+    and CANCEL while running must render inside the digitizer-proven device
+    window (sp.h RA amendment: the bottom edge under-reports; field band is
+    770..876, nothing above y~822 ever missed). Read from the rendered look
+    JSON, so it catches Slint scale/placement mistakes, not just the constants."""
+    bad = []
+    for name, steps, want in (
+        ('band-picker', ['full', 'expect tap rows to toggle', 'look p'], 'START'),
+        ('band-run', ['full', 'expect tap rows to toggle', 'tap START', 'wait 2', 'look r'], 'CANCEL'),
+    ):
+        d = out / name
+        (d / DATA).mkdir(parents=True)
+        (d / LOGS).mkdir(parents=True)
+        log, code = ihu_look.run(APP, steps, d)
+        js = d / (steps[-1][5:] + '.json')
+        if code or not js.exists():
+            bad.append(f'{name}: the simulator produced no look (exit {code})')
+            continue
+        s = json.loads(js.read_text(encoding='utf-8'))
+        _, py, _, _ = s['place']
+        hits = [t for t in s['things'] if t['kind'] == 'button' and t['name'] == want]
+        if not hits:
+            bad.append(f'{name}: no {want} button on screen')
+            continue
+        x, y, w, h = hits[0]['at']
+        top, bot = py + y, py + y + h
+        if not (770 <= top and bot <= 876):
+            bad.append(f'{name}: {want} at device y {top}..{bot} outside the proven 770..876')
+        if h < 60:
+            bad.append(f'{name}: {want} is only {h} px tall (glove floor is 60)')
+    return bad
+
+
 shutil.rmtree(out, ignore_errors=True)
 with ThreadPoolExecutor(5) as pool:
     loop = pool.submit(ihu_loop.check, APP / 'build/pkg', out / 'loop')      # starts that fail right after the unit's own
@@ -100,6 +138,7 @@ with ThreadPoolExecutor(5) as pool:
     results['trouble'] = ihu_trouble.check(APP / 'build/pkg', out / 'trouble')        # no memory, no disk and the like
     results['logs'] = ihu_logs.check(APP / 'build/pkg', out / 'logs')                 # where they are, and how many
 results['model'] = ihu_look.rust(APP / 'tests/unit.rs', out / 'unit-test')            # src/model.rs on a PC: the locks ported from the app's host_test.c
+results['band'] = band_lock()                                        # START/CANCEL inside the digitizer-proven window
 for name, bad in results.items():
     print('PASS' if not bad else 'FAIL', name, *bad, sep='  ')
 sys.exit(int(any(results.values())))
