@@ -372,6 +372,7 @@ pub fn init(ui: &Main) {
     let w = ui.as_weak();
     ui.global::<State>().on_toggle_row(move |i| {
         let (Some(ui), Some(app)) = (w.upgrade(), engine()) else { return };
+        log(&format!("[ui] toggle row {}", i)); // field breadcrumb (SA logged no input at all)
         let idx = i as usize;
         {
             let mut e = app.eng.borrow_mut();
@@ -385,18 +386,21 @@ pub fn init(ui: &Main) {
     let w = ui.as_weak();
     ui.global::<State>().on_start(move || {
         let (Some(ui), Some(app)) = (w.upgrade(), engine()) else { return };
+        log("[ui] START tapped");
         app.eng.borrow_mut().start();
         sync(&ui);
     });
     let w = ui.as_weak();
     ui.global::<State>().on_cancel(move || {
         let (Some(ui), Some(app)) = (w.upgrade(), engine()) else { return };
+        log("[ui] CANCEL tapped");
         app.eng.borrow_mut().cancel();
         sync(&ui);
     });
     let w = ui.as_weak();
     ui.global::<State>().on_again(move || {
         let (Some(ui), Some(app)) = (w.upgrade(), engine()) else { return };
+        log("[ui] New run tapped");
         app.eng.borrow_mut().again();
         sync(&ui);
     });

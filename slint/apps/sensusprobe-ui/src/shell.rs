@@ -113,7 +113,7 @@ fn look(ui: &Main, window: &Rc<MinimalSoftwareWindow>) {
     let ui = Main::new().unwrap();
     window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: SCALE });
     ui.global::<App>().set_version(env!("CARGO_PKG_VERSION").into());
-    ui.global::<App>().on_open_full(|| unsafe { host_full_screen() });
+    ui.global::<App>().on_open_full(|| { log("[ui] full requested"); unsafe { host_full_screen() } });
     let w = window.clone();
     ui.global::<Keys>().on_press(move |text| {
         w.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
@@ -142,6 +142,9 @@ fn look(ui: &Main, window: &Rc<MinimalSoftwareWindow>) {
 #[no_mangle] pub extern "C" fn app_touch(kind: i32, x: i32, y: i32) {
     let Some(a) = shell() else { return };
     if kind == 9 { return see(&a.window) }
+    // field diagnostic (SA car run logged no touch at all, and silence cannot
+    // tell an untapped button from a dead lane): presses and releases only
+    if kind == 1 || kind == 0 { log(&format!("[touch] {} {x},{y}", if kind == 1 { "down" } else { "up" })) }
     match (kind, a.touch.get()) {
         (1, _) => a.touch.set(Touch::Still(x, y)),
         (2, Touch::Still(x0, y0)) if (x - x0).abs().max((y - y0).abs()) < STILL => return,
