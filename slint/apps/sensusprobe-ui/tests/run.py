@@ -47,8 +47,9 @@ SCENES = {
     'picker': (['full', f'expect {READY}', 'look picker',
                 f'tap {TAIL}', f'expect-off {TAIL}',
                 f'tap {TAIL}', f'expect-on {TAIL}'],),
-    # the empty Forensics row: fail-visible, stays unchecked when tapped
-    'no-forensics': (['full', f'expect {READY}', 'tap Forensics nothing harvested', 'expect-off Forensics nothing harvested'],),
+    # the empty Forensics row: fail-visible AND inert - the sim itself refuses
+    # to tap the disabled control (ProbeRow enabled: r.available)
+    'no-forensics': (['full', f'expect {READY}', 'expect-disabled Forensics nothing harvested', 'expect-off Forensics nothing harvested'],),
     # the happy path: START -> consent harvest -> report -> capture -> done;
     # the subsumed tail stays unchecked when you come back (mask written back)
     'session': (['full', f'expect {READY}', 'tap START', 'expect harvesting backup keys',
