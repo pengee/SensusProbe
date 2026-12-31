@@ -29,6 +29,11 @@ const CAPTURE_MS: u32 = 8000;
 const NARRATE_MS: u32 = 400; // ~ the C's per-16-MiB rhythm, time-compressed
 
 const NOR_BYTES: u64 = 12582912;
+// the real QZ harvest export was 15,693,519 B (DONE.txt + 52 files) - the
+// forensics/keys export lane streams about that, and it is its own task:
+// its bytes, no verify doubling (SF field run: NOR+forensics must NOT show
+// one silent task - the SF walk had no forensics pass at all)
+const FOREN_BYTES: u64 = 15_693_519;
 const SECTORS: u32 = 13434880; // 3.2 DSK0
 const BPS: u32 = 512;
 const PART_BYTES: u64 = 256 * 0x100000;
@@ -50,9 +55,13 @@ struct Engine {
     // tasks, not extra tasks. verify reads exactly what was captured, so each
     // task's cost is 2 x its capture (+ the catalogue to the last one) and a
     // single-task run shows both bars identical at every tick.
-    tasks: Vec<(u64, u64)>, // per task in walk order: (capture bytes, total cost)
+    // cheap export lanes (forensics) are tasks of their own bytes: they ride
+    // after capture.txt in the walk and never claim a verify slice
+    tasks: Vec<(u64, u64, bool)>, // per task in walk order: (bytes, total cost, is raw lane)
     task_of: Vec<i32>,      // per file: task index, -1 verify pass, -2 capture.txt
-    cap_total: u64,
+    cap_total: u64,         // raw capture bytes only (the verify pass reads exactly these)
+    raw_last: usize,        // last raw task: carries the catalogue slice
+    cat: u64,               // capture.txt bytes in the walk, 0 when absent
     sess_total: u64,
     sess_done: u64,
     cur: usize,             // index into files
@@ -89,7 +98,7 @@ impl Engine {
         Engine {
             phase: Phase::Scan, phase_at: now(), state: 1, rows,
             files: Vec::new(), cum: Vec::new(),
-            tasks: Vec::new(), task_of: Vec::new(), cap_total: 0,
+            tasks: Vec::new(), task_of: Vec::new(), cap_total: 0, raw_last: 0, cat: 0,
             sess_total: 0, sess_done: 0,
             cur: 0, step_total: 0, abort: false, narrated_at: 0,
             status: "scanning the unit...".into(), result: String::new(),
@@ -155,50 +164,66 @@ impl Engine {
         self.sess_total = run;
         self.step_total = self.files.len();
         // group the walked files into the user's tasks: raw lanes by their first
-        // file's name; the trailing verify/catalogue belong to the tasks they
-        // cover, proportionally - verify == capture bytes, so cost = 2 x capture
+        // file's name, the forensics export as its own task; the trailing
+        // verify/catalogue belong to the RAW tasks they cover, proportionally -
+        // verify == capture bytes, so raw cost = 2 x capture (+ catalogue to the
+        // last raw); the export lane is just its own bytes, walked last
         self.tasks.clear(); self.task_of.clear(); self.cap_total = 0;
-        let mut slots = ["", "", ""]; let mut caps = [0u64; 3];
+        self.raw_last = 0; self.cat = 0;
+        let mut slots = ["", "", "", ""]; let mut caps = [0u64; 4];
         for (n, b) in self.files.iter() {
             let key = if n.starts_with("nor-") { "nor" } else if n.starts_with("emmc-") { "emmc" }
-                else if n.starts_with("swdl-") { "swdl" } else { "" };
+                else if n.starts_with("swdl-") { "swdl" } else if n.starts_with("forensics") { "foren" } else { "" };
             if key.is_empty() { self.task_of.push(if n == "verify pass" { -1 } else { -2 }); continue; }
             let mut idx = 0;
-            while idx < 3 && !slots[idx].is_empty() && slots[idx] != key { idx += 1; }
+            while idx < 4 && !slots[idx].is_empty() && slots[idx] != key { idx += 1; }
             slots[idx] = key; caps[idx] += b;
             self.task_of.push(idx as i32);
         }
-        let has_catalog = self.files.iter().any(|(n, _)| n == "capture.txt");
-        for i in 0..3 {
+        self.cat = if self.files.iter().any(|(n, _)| n == "capture.txt") { 4096 } else { 0 };
+        let raw_last = (0..4).rev().find(|&i| !slots[i].is_empty() && slots[i] != "foren");
+        for i in 0..4 {
             if slots[i].is_empty() { continue }
+            if slots[i] == "foren" { self.tasks.push((caps[i], caps[i], false)); continue }
             self.cap_total += caps[i];
-            self.tasks.push((caps[i], caps[i] * 2));   // capture + its share of verify
+            let share = if Some(i) == raw_last { self.cat } else { 0 };
+            self.tasks.push((caps[i], caps[i] * 2 + share, true));   // capture + its share of verify
         }
-        if has_catalog { let l = self.tasks.len() - 1; self.tasks[l].1 += 4096; } // catalogue: invisible share
+        self.raw_last = self.tasks.iter().filter(|(_, _, r)| *r).count().saturating_sub(1);
     }
 
-    /// the task bar for the current walk position: captured bytes of the walked
-    /// task + every task's proportional slice of the verify/catalogue tail
+    /// the task bar for the current walk position. Walk layout: raw capture
+    /// [0, R), verify [R, 2R) shared by raw tasks proportionally, catalogue
+    /// [2R, 2R+cat) on the last raw task, forensics export last of all - so a
+    /// NOR-only run keeps both bars identical, while NOR + forensics closes
+    /// the NOR slice at the catalogue and then walks the export task.
     fn task_perm(&self) -> i32 {
         if self.tasks.is_empty() { return 0 }
-        let (ti, walk, cap_all) = (self.cur_task(), self.sess_done, self.cap_total);
-        let (cap, cost) = self.tasks[ti];
-        let start: u64 = self.tasks[..ti].iter().map(|(c, _)| *c).sum();
-        let captured = walk.saturating_sub(start).min(cap);
-        let verify = walk.saturating_sub(cap_all).min(cap_all); // the verify pass, ∝ to each task
-        let cat = walk.saturating_sub(cap_all * 2);             // capture.txt, rides with the last task
-        let mut done = captured;
-        if cap_all > 0 { done += ((verify as u128 * cap as u128) / cap_all as u128) as u64; }
-        if ti == self.tasks.len() - 1 { done += cat; }
-        m::spui_permille(done.min(cost), cost)
+        let ti = self.cur_task();
+        let (cap, cost, raw) = self.tasks[ti];
+        let walk = self.sess_done;
+        let mut done = if raw {
+            let start: u64 = self.tasks[..ti].iter().filter(|(_, _, r)| *r).map(|(c, _, _)| *c).sum();
+            let captured = walk.saturating_sub(start).min(cap);
+            let verify = walk.saturating_sub(self.cap_total).min(self.cap_total);
+            let mut d = captured;
+            if self.cap_total > 0 { d += ((verify as u128 * cap as u128) / self.cap_total as u128) as u64; }
+            if ti == self.raw_last { d += walk.saturating_sub(self.cap_total * 2).min(self.cat); }
+            d
+        } else {
+            walk.saturating_sub(self.cap_total * 2 + self.cat).min(cap) // the export lane, walked last
+        };
+        done = done.min(cost);
+        m::spui_permille(done, cost)
     }
 
     /// which task the bar shows: the walked file's own, or - during the trailing
-    /// verify/catalogue - the last one (all slices advance, their per-mille equal)
+    /// verify/catalogue - the last raw task (all raw slices advance, their
+    /// per-mille equal); the export file names its own task
     fn cur_task(&self) -> usize {
         if self.files.is_empty() { return 0 }
         let t = if self.cur < self.task_of.len() { self.task_of[self.cur] } else { -1 };
-        if t >= 0 { t as usize } else { self.tasks.len() - 1 }
+        if t >= 0 { t as usize } else { self.raw_last }
     }
 
     fn row_bytes(&self) -> [u64; m::SPUI_ROWS as usize] {
@@ -263,6 +288,9 @@ impl Engine {
                         self.sess_done = 1;
                         self.sess_total = 1;
                         self.result = "Exported sensusprobe (2 files, verified)".into();
+                        if self.mask() & row_b(m::SP_ROW_FORE) != 0 {
+                            self.rows[m::SP_ROW_FORE as usize].label = "Forensics exported 2 files".into();
+                        }
                     } else {
                         self.phase = Phase::Capture;
                         self.phase_at = now();
@@ -295,6 +323,9 @@ impl Engine {
                     } else {
                         self.state = m::spui_state_next(self.state, m::SPUI_EV_CAP_DONE, m::SPUI_CAP_PICK, 0);
                         self.result = final_result(&self.files);
+                        if self.files.iter().any(|(n, _)| n == "forensics export") {
+                            self.rows[m::SP_ROW_FORE as usize].label = "Forensics exported 2 files".into();
+                        }
                     }
                     self.phase = Phase::Done;
                 }
@@ -329,7 +360,9 @@ impl Engine {
 
 /// The closed-set roster in step order: [nor-full.bin] parts.., verify pass,
 /// capture.txt only from a cap32 plan (integrity rule - a tail run never
-/// produces the marker).
+/// produces the marker), and the forensics export last when its row was
+/// checked (SF field run: a checked row that walks nothing reads as broken -
+/// the SF run selected forensics and produced no trace of it).
 fn roster(mask: i32, plan: i32) -> Vec<(String, u64)> {
     let mut files: Vec<(String, u64)> = Vec::new();
     let emmc = SECTORS as u64 * BPS as u64;
@@ -345,16 +378,22 @@ fn roster(mask: i32, plan: i32) -> Vec<(String, u64)> {
         files.push(("swdl-tail.bin".into(), tail));
         files.push(("verify pass".into(), tail));
     }
+    if mask & row_b(m::SP_ROW_FORE) != 0 { files.push(("forensics export".into(), FOREN_BYTES)); }
     files
 }
 
 fn final_result(files: &[(String, u64)]) -> String {
     let has_catalog = files.iter().any(|(n, _)| n == "capture.txt");
-    let data = files.iter().filter(|(n, _)| n != "capture.txt" && n != "verify pass").count();
+    let foren = files.iter().any(|(n, _)| n == "forensics export");
+    let data = files.iter()
+        .filter(|(n, _)| n != "capture.txt" && n != "verify pass" && n != "forensics export").count();
+    // the export lane must be named too: the SF field run asked "did forensics
+    // happen?" because the done line spoke only of the capture
+    let suffix = if foren { " + forensics 2 files exported" } else { "" };
     if has_catalog {
-        format!("Capture OK: sensusprobe dir ({} files + capture.txt, verified)", data)
+        format!("Capture OK: sensusprobe dir ({} files + capture.txt, verified){}", data, suffix)
     } else {
-        format!("Tail OK: swdl-tail.bin (verified)")
+        format!("Tail OK: swdl-tail.bin (verified){}", suffix)
     }
 }
 

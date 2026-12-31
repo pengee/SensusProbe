@@ -68,6 +68,16 @@ SCENES = {
                 'tap eMMC DSK0 6560MiB->emmc-000..25', f'tap {TAIL}', 'tap Backup keys (walks @START)',
                 'expect-off eMMC DSK0 6560MiB->emmc-000..25',
                 'tap START', 'wait 2', 'expect capturing', 'wait 9', 'expect Capture OK'],),
+    # forensics is a REAL task since SG (SF field question "did forensics
+    # happen?"): NOR + forensics walks the export pass last, the done line
+    # names it, and the row carries the state after - a checked row that
+    # produced no trace read as broken work
+    'dual': (['full', f'expect {READY}',
+              'tap eMMC DSK0 6560MiB->emmc-000..25', f'tap {TAIL}', 'tap Backup keys (walks @START)',
+              'tap Forensics nothing harvested', 'expect-on Forensics nothing harvested',
+              'tap START', 'wait 2', 'expect capturing', 'wait 9', 'expect Capture OK',
+              'expect exported',
+              'tap New run', 'expect-on Forensics exported 2 files'],),
     # nothing selected: START keeps the picker (the START band is still there)
     'nothing': (['full', f'expect {READY}',
                  'tap NOR DRF1 full device 12MiB', 'tap eMMC DSK0 6560MiB->emmc-000..25',
