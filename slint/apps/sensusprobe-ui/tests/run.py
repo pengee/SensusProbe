@@ -54,7 +54,8 @@ SCENES = {
     # the happy path: START -> consent harvest -> report -> capture -> done;
     # the subsumed tail stays unchecked when you come back (mask written back)
     'session': (['full', f'expect {READY}', 'tap START', 'expect harvesting backup keys',
-                 'wait 2', 'expect capturing', 'wait 7', 'expect Capture OK', 'look done',
+                 'wait 2', 'expect capturing', 'wait 7', 'expect Capture OK',
+                 'expect mock session, nothing written', 'look done',
                  'tap New run', f'expect {READY}', f'expect-off {TAIL}'],),
     # CANCEL is honoured at the next file boundary, never mid-file (cap32 rule).
     # The 'cancelling' notice is a transient under mock compression (boundaries

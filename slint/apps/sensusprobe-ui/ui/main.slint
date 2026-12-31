@@ -29,11 +29,15 @@ export component Main inherits AppWindow {
         // The tile only shows during the ask - or, if the shell refuses, as
         // the stuck fallback with the one control that still works (SC)
         Body {
+            // the done/cancelled lines speak mock-truth until the C engine
+            // crosses the seam (user question after the SG run: no capture
+            // folder on the stick) - at promotion they return to claiming
+            // the stick, because then the files are really there
             text: State.state == 1 ? "scanning the unit..."
                 : State.state == 4 ? (State.tile-stuck ? "Open the full view to choose" : "ready - opening the picker...")
                 : State.state == 5 ? "capturing - watch it live"
-                : State.state == 2 ? "done: files verified on the stick"
-                : "cancelled: partial data kept";
+                : State.state == 2 ? "done (mock) - nothing written"
+                : "cancelled (mock) - nothing kept";
         }
         // the bar is the capture glance only: an empty track on an idle tile
         // reads as a stuck progress (car review of SA)
