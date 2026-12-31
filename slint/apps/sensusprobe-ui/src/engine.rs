@@ -190,6 +190,11 @@ impl Engine {
             self.tasks.push((caps[i], caps[i] * 2 + share, true));   // capture + its share of verify
         }
         self.raw_last = self.tasks.iter().filter(|(_, _, r)| *r).count().saturating_sub(1);
+        // what the run DECIDED to walk, in the log (field question SG run: the
+        // per-file narration is screen-only verbatim C, so the stick log could
+        // not say whether SWDL was walked - mask bits are the picker rows,
+        // 0 NOR, 1 eMMC, 2 tail, 3 keys, 4 forensics, after subsume + trim)
+        log(&format!("[ui] plan: mask {:#07x}, {} walked, {} tasks", kept, self.files.len(), self.tasks.len()));
     }
 
     /// the task bar for the current walk position. Walk layout: raw capture
