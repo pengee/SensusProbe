@@ -39,7 +39,8 @@ typedef void (CifUi::*CifInitFn)();
 typedef bool (CifUi::*CifFullFn)() const;
 static CifUi *cif;
 static CifFullFn cif_full;
-static bool cif_ready;
+static bool cif_ready, cif_tried;
+static unsigned full_ask_at;                            /* GetTickCount of the last ask; 0: none pending */
 
 static bool load_cif()
 {
@@ -59,9 +60,14 @@ static bool load_cif()
   return true;
 }
 
-/* true when the shell accepted; the legacy QIVI call stays as the second attempt */
+/* The ladder, run from the beat timer: the QIVI ask to an unregistered instance is silently
+ * ignored by the unit (SC field run), so half a second without a place answer we ask through
+ * the session-registered CIF singleton, which answers yes/no. The simulator grants the QIVI
+ * ask at once, so it never walks up to the second rung - and QtVictoriaIF is resolved lazily
+ * for the same reason: its stand-in there polices exports the unit has but the stand-in lacks. */
 static bool cif_ask_full()
 {
+  if (!cif_tried) { cif_tried = true; load_cif(); }
   if (!cif_ready) return false;
   bool ok = (cif->*cif_full)();
   ihu_log(L"[host] CIF RequestFullScreenView: %s", ok ? L"accepted" : L"refused");
@@ -175,6 +181,10 @@ protected:
   void timerEvent(QTimerEvent *) override
   {
     beats++;
+    if (full_ask_at && GetTickCount() - full_ask_at >= 500) {    /* the unit did not answer the QIVI ask */
+      full_ask_at = 0;
+      if (place.state != FULL) cif_ask_full();                   /* second rung: the registered singleton */
+    }
     if (settle > 0) {                                    /* the unit may settle the place a little after its signal */
       settle--;
       if (settle % 12 == 0 && sysui) look();
@@ -288,7 +298,7 @@ static void link(void *from, const char *signal, TileShell *to, const char *slot
 /* ---- called by the app ---- */
 
 extern "C" void host_log(const wchar_t *s) { ihu_log(L"%s", s); }
-extern "C" void host_full_screen(void) { ihu_log(L"[host] asking for full screen"); if (!cif_ask_full() && sysui) ivi.full_screen(sysui); }
+extern "C" void host_full_screen(void) { ihu_log(L"[host] asking for full screen"); if (sysui) ivi.full_screen(sysui); full_ask_at = GetTickCount(); }
 extern "C" void host_fail(void) { log_to_sticks(); TerminateProcess((HANDLE)66 /* GetCurrentProcess() on CE */, 3); for (;;) Sleep(1000); }
 
 static HANDLE data_file(const wchar_t *name, DWORD access, DWORD how)
@@ -386,7 +396,6 @@ extern "C" int ihu_main(void)
   view->as<QQuickWindow>()->setColor(QColor(Qt::transparent));
 
   bool hmi = load_ivi();
-  load_cif();
   tile_meta.superdata = object_meta;
   app_start();
   TileShell *shell = new (ihu_alloc(sizeof(TileShell) + 64)) TileShell(view);
