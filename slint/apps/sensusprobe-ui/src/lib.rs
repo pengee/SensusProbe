@@ -20,10 +20,14 @@ impl shell::Hooks for AppHooks {
     fn placed(ui: &Main, _x: i32, _y: i32, w: u32, h: u32) {
         if w == 0 || h == 0 { return }                      // the hide placement
         engine::note_placement();
-        if ui.global::<App>().get_full() { return }
-        // the Open step is gone (user review): the app asks for the full
-        // surface itself on every tile placement (3 tries; engine.rs grows
-        // the Open fallback back if the shell never grants it)
+        if ui.global::<App>().get_full() { engine::note_full(); return }
+        // the Open step is gone (user review): the app asks for the full surface
+        // itself - but only until the unit has shown us full ONCE. The SD field
+        // run: after the finished run the shell collapsed the app and every
+        // re-ask bounced tile<->full until the unit needed a restart. A collapse
+        // is the user leaving: honour it; the engine's watchdog grows the Open
+        // fallback back, so returning to the app stays one deliberate tap.
+        if engine::full_seen() { return }
         static ATTEMPTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         let n = ATTEMPTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
         if n <= 3 {

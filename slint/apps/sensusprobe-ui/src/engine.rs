@@ -13,7 +13,7 @@
 
 use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::model::{self as m, row_b};
@@ -73,7 +73,10 @@ impl Engine {
                 checked: true, available: true, note: String::new(),
             },
             RowData { label: "Backup keys (walks @START)".into(), checked: true, available: true, note: String::new() },
-            RowData { label: "Forensics nothing harvested".into(), checked: false, available: false, note: String::new() },
+            // the C offers the export lane always (it is the walk at START that
+            // may find nothing) - SD field note: permanently greying it out read
+            // as a broken row, so the mock keeps it selectable, just off
+            RowData { label: "Forensics nothing harvested".into(), checked: false, available: true, note: String::new() },
         ];
         Engine {
             phase: Phase::Scan, phase_at: now(), state: 1, rows,
@@ -410,11 +413,17 @@ pub fn init(ui: &Main) {
 
 /* ---- tile vs full ----
 The flow removed its Open step (user review): lib.rs asks the shell for the
-full surface on every visible tile placement. This watchdog stamps the last
+full surface on the early tile placements. This watchdog stamps the last
 placement; if full has not been granted 2.5 s later, the tile grows the Open
-fallback back - a refusal must not strand the user without any door. */
+fallback back - a refusal must not strand the user without any door.
+SEEN_FULL (SD field run): once the unit has presented full, later tile
+placements are the user leaving - asking again fought the shell's collapse
+and needed a restart. The watchdog still offers the manual door. */
 static PLACED_AT: AtomicU32 = AtomicU32::new(0);
+static SEEN_FULL: AtomicBool = AtomicBool::new(false);
 pub fn note_placement() { PLACED_AT.store(now(), Relaxed); }
+pub fn note_full() { SEEN_FULL.store(true, Relaxed); }
+pub fn full_seen() -> bool { SEEN_FULL.load(Relaxed) }
 
 pub fn tick(ui: &Main) {
     let at = PLACED_AT.load(Relaxed);

@@ -183,7 +183,7 @@ protected:
     beats++;
     if (full_ask_at && GetTickCount() - full_ask_at >= 500) {    /* the unit did not answer the QIVI ask */
       full_ask_at = 0;
-      if (place.state != FULL) cif_ask_full();                   /* second rung: the registered singleton */
+      if (place.state != FULL && !changing) cif_ask_full();      /* second rung, never mid-transition (SD: requests during a collapse bounced the shell) */
     }
     if (settle > 0) {                                    /* the unit may settle the place a little after its signal */
       settle--;
