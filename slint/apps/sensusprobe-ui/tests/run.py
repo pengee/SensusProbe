@@ -62,6 +62,12 @@ SCENES = {
     # boundary honour; the notice wording itself is engine + golden territory.
     'cancel': (['full', f'expect {READY}', 'tap START', 'wait 3', 'tap CANCEL',
                 'expect Cancelled at file boundary', 'look cancelled'],),
+    # single task (user bar contract 2026-12-31): NOR alone - session and task
+    # bars walk together; the single-roster path must still close cleanly
+    'single': (['full', f'expect {READY}',
+                'tap eMMC DSK0 6560MiB->emmc-000..25', f'tap {TAIL}', 'tap Backup keys (walks @START)',
+                'expect-off eMMC DSK0 6560MiB->emmc-000..25',
+                'tap START', 'wait 2', 'expect capturing', 'wait 9', 'expect Capture OK'],),
     # nothing selected: START keeps the picker (the START band is still there)
     'nothing': (['full', f'expect {READY}',
                  'tap NOR DRF1 full device 12MiB', 'tap eMMC DSK0 6560MiB->emmc-000..25',

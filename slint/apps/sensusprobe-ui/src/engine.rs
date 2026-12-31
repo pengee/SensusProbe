@@ -45,6 +45,14 @@ struct Engine {
     rows: Vec<RowData>,
     files: Vec<(String, u64)>,   // the closed-set roster, in step order
     cum: Vec<u64>,          // running totals, cum[i] = end of file i
+    // task bars (UI contract, user 2026-12-31): session = all selected targets,
+    // file-perm = the CURRENT TASK - verify pass and capture.txt are work OF the
+    // tasks, not extra tasks. verify reads exactly what was captured, so each
+    // task's cost is 2 x its capture (+ the catalogue to the last one) and a
+    // single-task run shows both bars identical at every tick.
+    tasks: Vec<(u64, u64)>, // per task in walk order: (capture bytes, total cost)
+    task_of: Vec<i32>,      // per file: task index, -1 verify pass, -2 capture.txt
+    cap_total: u64,
     sess_total: u64,
     sess_done: u64,
     cur: usize,             // index into files
@@ -80,7 +88,9 @@ impl Engine {
         ];
         Engine {
             phase: Phase::Scan, phase_at: now(), state: 1, rows,
-            files: Vec::new(), cum: Vec::new(), sess_total: 0, sess_done: 0,
+            files: Vec::new(), cum: Vec::new(),
+            tasks: Vec::new(), task_of: Vec::new(), cap_total: 0,
+            sess_total: 0, sess_done: 0,
             cur: 0, step_total: 0, abort: false, narrated_at: 0,
             status: "scanning the unit...".into(), result: String::new(),
         }
@@ -144,6 +154,51 @@ impl Engine {
         for (_, b) in self.files.iter() { run += b; self.cum.push(run); }
         self.sess_total = run;
         self.step_total = self.files.len();
+        // group the walked files into the user's tasks: raw lanes by their first
+        // file's name; the trailing verify/catalogue belong to the tasks they
+        // cover, proportionally - verify == capture bytes, so cost = 2 x capture
+        self.tasks.clear(); self.task_of.clear(); self.cap_total = 0;
+        let mut slots = ["", "", ""]; let mut caps = [0u64; 3];
+        for (n, b) in self.files.iter() {
+            let key = if n.starts_with("nor-") { "nor" } else if n.starts_with("emmc-") { "emmc" }
+                else if n.starts_with("swdl-") { "swdl" } else { "" };
+            if key.is_empty() { self.task_of.push(if n == "verify pass" { -1 } else { -2 }); continue; }
+            let mut idx = 0;
+            while idx < 3 && !slots[idx].is_empty() && slots[idx] != key { idx += 1; }
+            slots[idx] = key; caps[idx] += b;
+            self.task_of.push(idx as i32);
+        }
+        let has_catalog = self.files.iter().any(|(n, _)| n == "capture.txt");
+        for i in 0..3 {
+            if slots[i].is_empty() { continue }
+            self.cap_total += caps[i];
+            self.tasks.push((caps[i], caps[i] * 2));   // capture + its share of verify
+        }
+        if has_catalog { let l = self.tasks.len() - 1; self.tasks[l].1 += 4096; } // catalogue: invisible share
+    }
+
+    /// the task bar for the current walk position: captured bytes of the walked
+    /// task + every task's proportional slice of the verify/catalogue tail
+    fn task_perm(&self) -> i32 {
+        if self.tasks.is_empty() { return 0 }
+        let (ti, walk, cap_all) = (self.cur_task(), self.sess_done, self.cap_total);
+        let (cap, cost) = self.tasks[ti];
+        let start: u64 = self.tasks[..ti].iter().map(|(c, _)| *c).sum();
+        let captured = walk.saturating_sub(start).min(cap);
+        let verify = walk.saturating_sub(cap_all).min(cap_all); // the verify pass, ∝ to each task
+        let cat = walk.saturating_sub(cap_all * 2);             // capture.txt, rides with the last task
+        let mut done = captured;
+        if cap_all > 0 { done += ((verify as u128 * cap as u128) / cap_all as u128) as u64; }
+        if ti == self.tasks.len() - 1 { done += cat; }
+        m::spui_permille(done.min(cost), cost)
+    }
+
+    /// which task the bar shows: the walked file's own, or - during the trailing
+    /// verify/catalogue - the last one (all slices advance, their per-mille equal)
+    fn cur_task(&self) -> usize {
+        if self.files.is_empty() { return 0 }
+        let t = if self.cur < self.task_of.len() { self.task_of[self.cur] } else { -1 };
+        if t >= 0 { t as usize } else { self.tasks.len() - 1 }
     }
 
     fn row_bytes(&self) -> [u64; m::SPUI_ROWS as usize] {
@@ -330,8 +385,7 @@ fn sync(ui: &Main) {
         v.step = step; v.total = e.step_total as i32;
     }
     let sp = m::spui_permille(e.sess_done, e.sess_total);
-    let fp = if e.files.is_empty() || e.cur >= e.files.len() { 0 }
-        else { let prev = if e.cur == 0 { 0 } else { e.cum[e.cur - 1] }; m::spui_permille(e.sess_done - prev, e.files[e.cur].1) };
+    let fp = e.task_perm();   // the lower bar is the current TASK (see task bars note above)
     let eta = if e.phase == Phase::Capture {
         m::spui_eta_minutes(e.sess_done, e.sess_total, (e.elapsed() / 1000) as u64)
     } else { -1 };

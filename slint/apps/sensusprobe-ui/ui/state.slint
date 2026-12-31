@@ -18,7 +18,9 @@ export global State {
     in-out property <int> step;
     in-out property <int> total;
     in-out property <int> session-perm;         // 0..1000, the engine's single-value write
-    in-out property <int> file-perm;            // 0..1000
+    in-out property <int> file-perm;            // 0..1000 - the CURRENT TASK's progress
+                                                // (UI contract 2026-12-31: single task => equals
+                                                // session-perm at every tick; narration stays file-level)
     in-out property <int> eta: -1;              // engine vocabulary: -1 unknown, 999 capped
     in-out property <[SpRow]> rows;
     in-out property <string> status;            // engine-narrated, "\n" splits the lines
