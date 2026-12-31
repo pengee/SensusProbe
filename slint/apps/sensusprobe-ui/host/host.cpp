@@ -30,6 +30,44 @@ typedef Layout (SystemUi::*LayoutFn)() const;
 static LayoutFn ivi_layout;
 static void *sysui;
 
+/* QtVictoriaIF.dll: the SystemUI singleton Volvo's own apps use. The SC car run proved the shell ignores
+ * QIVIBuiltInSystemUI::requestFullScreenView on our hand-constructed instance (the sensus-sdk parity report
+ * confirmed the shape: that wrapper checks a sender pointer - an unregistered object vanishes silently).
+ * GetInstance hands out the session-registered one, and its RequestFullScreenView answers yes/no. */
+class CifUi { public: void Initialize(); bool RequestFullScreenView() const; };
+typedef void (CifUi::*CifInitFn)();
+typedef bool (CifUi::*CifFullFn)() const;
+static CifUi *cif;
+static CifFullFn cif_full;
+static bool cif_ready;
+
+static bool load_cif()
+{
+  HANDLE dll = LoadLibraryW(L"QtVictoriaIF.dll");
+  if (!dll) { ihu_log(L"[host] QtVictoriaIF.dll absent: the CIF full screen path stays off"); return false; }
+  void *get_instance = GetProcAddressW(dll, L"?GetInstance@QVICIFBuiltInSystemUI@@SAPAV1@XZ");
+  void *initialize = GetProcAddressW(dll, L"?Initialize@QVICIFBuiltInSystemUI@@QAAXXZ");
+  void *full = GetProcAddressW(dll, L"?RequestFullScreenView@QVICIFBuiltInSystemUI@@QBA_NXZ");
+  if (!get_instance || !initialize || !full) { ihu_log(L"[host] QtVictoriaIF.dll has no CIF request path"); return false; }
+  cif = ((CifUi *(*)()) get_instance)();
+  if (!cif) { ihu_log(L"[host] QVICIFBuiltInSystemUI::GetInstance gave 0"); return false; }
+  CifInitFn init; memcpy(&init, &initialize, sizeof init);          /* the same plain-method-pointer trick as ivi_layout */
+  (cif->*init)();
+  memcpy(&cif_full, &full, sizeof cif_full);
+  cif_ready = true;
+  ihu_log(L"[host] CIF: the registered SystemUI singleton is alive");
+  return true;
+}
+
+/* true when the shell accepted; the legacy QIVI call stays as the second attempt */
+static bool cif_ask_full()
+{
+  if (!cif_ready) return false;
+  bool ok = (cif->*cif_full)();
+  ihu_log(L"[host] CIF RequestFullScreenView: %s", ok ? L"accepted" : L"refused");
+  return ok;
+}
+
 static bool load_ivi()
 {
   HANDLE dll = LoadLibraryW(L"IVIExtension.dll");
@@ -250,7 +288,7 @@ static void link(void *from, const char *signal, TileShell *to, const char *slot
 /* ---- called by the app ---- */
 
 extern "C" void host_log(const wchar_t *s) { ihu_log(L"%s", s); }
-extern "C" void host_full_screen(void) { ihu_log(L"[host] asking for full screen"); if (sysui) ivi.full_screen(sysui); }
+extern "C" void host_full_screen(void) { ihu_log(L"[host] asking for full screen"); if (!cif_ask_full() && sysui) ivi.full_screen(sysui); }
 extern "C" void host_fail(void) { log_to_sticks(); TerminateProcess((HANDLE)66 /* GetCurrentProcess() on CE */, 3); for (;;) Sleep(1000); }
 
 static HANDLE data_file(const wchar_t *name, DWORD access, DWORD how)
@@ -348,6 +386,7 @@ extern "C" int ihu_main(void)
   view->as<QQuickWindow>()->setColor(QColor(Qt::transparent));
 
   bool hmi = load_ivi();
+  load_cif();
   tile_meta.superdata = object_meta;
   app_start();
   TileShell *shell = new (ihu_alloc(sizeof(TileShell) + 64)) TileShell(view);
@@ -357,9 +396,16 @@ extern "C" int ihu_main(void)
     link(sysui, "2notifyWillSetWidgetState()", shell, "1onWill()");
     link(sysui, "2notifyDidSetWidgetState()", shell, "1onDid()");
   } else sysui = 0;
+  /* the QML pane is the app's only touch pipeline (its MouseArea feeds onTouch): SC shipped without it
+     and the unit logged zero touches. The VBF carries it flat as app.qml - the CDDB installer's
+     subfolder behaviour is undocumented, so try the kit's nested path first, then the flat one. */
   wsprintfW(path, L"%sqml\\main.qml", g_dir);
   view->setSource(QUrl::fromLocalFile(text(path)));
-  if (view->rootObject()) link(view->rootObject(), "2touched(int,int,int)", shell, "1onTouch(int,int,int)");
+  if (!view->rootObject()) {
+    wsprintfW(path, L"%sapp.qml", g_dir);
+    view->setSource(QUrl::fromLocalFile(text(path)));
+  }
+  if (view->rootObject()) { link(view->rootObject(), "2touched(int,int,int)", shell, "1onTouch(int,int,int)"); ihu_log(L"[host] pane loaded"); }
   else ihu_log(L"[host] main.qml did not load");
   shell->begin();
   ihu_log(L"[host] running");
