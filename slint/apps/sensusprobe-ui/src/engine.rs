@@ -358,23 +358,32 @@ impl Engine {
     }
 }
 
-/// The closed-set roster in step order: [nor-full.bin] parts.., verify pass,
-/// capture.txt only from a cap32 plan (integrity rule - a tail run never
+/// The closed-set roster in step order: the checked raw lanes (nor-full.bin,
+/// emmc parts, swdl-tail.bin), verify pass over exactly what was walked,
+/// capture.txt only from a cap32 plan (integrity rule - a tail-only run never
 /// produces the marker), and the forensics export last when its row was
 /// checked (SF field run: a checked row that walks nothing reads as broken -
 /// the SF run selected forensics and produced no trace of it).
+/// SH field fix: the part loop was never gated on its row - the NOR+SWDL run
+/// reported "27 files" because 26 phantom eMMC parts rode every cap32 plan,
+/// flooding the session bar (and the tail lane wrote nothing at all).
 fn roster(mask: i32, plan: i32) -> Vec<(String, u64)> {
     let mut files: Vec<(String, u64)> = Vec::new();
     let emmc = SECTORS as u64 * BPS as u64;
+    let tail = m::spui_tail_range(SECTORS, BPS).map(|(_, b)| b).unwrap_or(0);
     if plan == m::SPUI_PLAN_CAP32 {
         if mask & row_b(m::SP_ROW_NOR) != 0 { files.push(("nor-full.bin".into(), NOR_BYTES)); }
-        for i in 0..(emmc + PART_BYTES - 1) / PART_BYTES {
-            files.push((format!("emmc-{:03}.bin", i), PART_BYTES));
+        if mask & row_b(m::SP_ROW_EMMC) != 0 {
+            for i in 0..(emmc + PART_BYTES - 1) / PART_BYTES {
+                files.push((format!("emmc-{:03}.bin", i), PART_BYTES));
+            }
         }
+        // the tail lane rides the closed set when it survived subsumption
+        // (eMMC off): the C writes swdl-tail.bin beside nor-full.bin (RC wired it)
+        if mask & row_b(m::SP_ROW_TAIL) != 0 { files.push(("swdl-tail.bin".into(), tail)); }
         files.push(("verify pass".into(), files.iter().map(|(_, b)| *b).sum()));
         if m::spui_emits_catalog(mask) { files.push(("capture.txt".into(), 4096)); }
     } else {
-        let tail = m::spui_tail_range(SECTORS, BPS).map(|(_, b)| b).unwrap_or(0);
         files.push(("swdl-tail.bin".into(), tail));
         files.push(("verify pass".into(), tail));
     }

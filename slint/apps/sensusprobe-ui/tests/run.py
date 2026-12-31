@@ -78,6 +78,14 @@ SCENES = {
               'tap START', 'wait 2', 'expect capturing', 'wait 9', 'expect Capture OK',
               'expect exported',
               'tap New run', 'expect-on Forensics exported 2 files'],),
+    # NOR + SWDL, eMMC off (the SH field selection): the tail lane writes
+    # swdl-tail.bin beside nor-full.bin - before SH the part loop ignored the
+    # eMMC row, so this exact run walked 26 phantom parts and said "27 files"
+    'nortail': (['full', f'expect {READY}',
+                 'tap eMMC DSK0 6560MiB->emmc-000..25', 'tap Backup keys (walks @START)',
+                 'expect-off eMMC DSK0 6560MiB->emmc-000..25',
+                 'tap START', 'wait 2', 'expect capturing', 'wait 9',
+                 'expect Capture OK', 'expect (2 files + capture.txt'],),
     # nothing selected: START keeps the picker (the START band is still there)
     'nothing': (['full', f'expect {READY}',
                  'tap NOR DRF1 full device 12MiB', 'tap eMMC DSK0 6560MiB->emmc-000..25',
