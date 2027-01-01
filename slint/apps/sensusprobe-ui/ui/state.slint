@@ -24,6 +24,11 @@ export global State {
     in-out property <int> eta: -1;              // engine vocabulary: -1 unknown, 999 capped
     in-out property <[SpRow]> rows;
     in-out property <string> status;            // engine-narrated, "\n" splits the lines
+    // the run screen splits `status` (verbatim C two-line form: "capturing
+    // 12/27: emmc-011.bin 45%" / "session 33%  ETA ~14 min") so each line sits
+    // with its own bar; engine.rs fills both, the raw status stays for the log
+    in-out property <string> run-task;          // above the task (file) bar
+    in-out property <string> run-session;       // above the session bar
     in-out property <string> result;
     in-out property <bool> tile-stuck;          // UI watchdog: the shell has not granted full
     in-out property <bool> mock: true;          // the engine kind, set once at startup (engine::init).

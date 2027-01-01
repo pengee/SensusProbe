@@ -72,7 +72,8 @@ int  spui_eng_select(void);         /* 0 real (default) / 1 stick 'mock' /
                                      * OpenIHU\; the sim has no census
                                      * imports) / 3 stick 'real' overrides */
 void spui_eng_start_thread(void);   /* the one-time probe_thread kick        */
-void spui_eng_relaunch(void);       /* "New run": the one-shot worker again  */
+                                    /* no relaunch: one capture per process,
+                                     * like the field tool (see bridge note) */
 void spui_eng_toggle(int row);      /* honored only while state==SP_ST_TARGETS
                                      * and only on available rows (fail-
                                      * visible, exactly production)          */

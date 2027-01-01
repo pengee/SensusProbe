@@ -177,21 +177,16 @@ void spui_eng_join(int ms)
     if (worker) WaitForSingleObject(worker, (DWORD)ms);
 }
 
-/* probe_thread is ONE session (production: census -> picker -> capture ->
- * return). "New run" on the real backend runs the same one-shot again: the
- * corrected (subsumed/trimmed) picker mask stands, the latches start clean,
- * and the census re-runs - state goes back to 1 by itself (probe.c). */
-void spui_eng_relaunch(void)
-{
-    if (worker) {
-        WaitForSingleObject(worker, 30000);
-        CloseHandle(worker);
-        worker = NULL;
-    }
-    InterlockedExchange(&g_start_req, 0);
-    InterlockedExchange(&g_cap_abort, 0);
-    worker = CreateThread(NULL, 0, probe_thread, NULL, 0, NULL);
-}
+/* NOT relaunching the worker (SJ car finding, 2027-01-01): the field tool is
+ * a ONE-CAPTURE-PER-PROCESS design - probe_thread returns after a run and
+ * every census accumulator resets by process exit. Relaunching it in-process
+ * re-ran the census against those still-warm accumulators and the very first
+ * one bit: g_usb_selftest_ok (volumes.c) is a counter production set once per
+ * process, so run #2 saw "2 writable sticks" and (correctly) refused. The
+ * safe equivalent of a second capture is a fresh process, exactly as the field
+ * ran it - so the real backend offers no in-process New run (the UI says as
+ * much); a genuine re-run needs every census static reset and is a separate,
+ * deliberate task, not a relaunch shortcut that risks a silent mis-capture. */
 
 /* ---- picker truth (production semantics, mirrored from ui_on_tap) --------- */
 void spui_eng_toggle(int row)

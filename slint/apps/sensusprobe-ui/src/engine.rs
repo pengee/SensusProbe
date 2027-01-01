@@ -578,9 +578,15 @@ impl RealEngine {
         else { unsafe { spui_eng_cancel() } }
     }
     fn again(&mut self) {
-        // the corrected mask stands in the C; the one-shot worker runs again
-        *self = RealEngine::new();
-        unsafe { spui_eng_relaunch() };
+        // ONE CAPTURE PER PROCESS (SJ car finding): the field tool's worker
+        // returns after a run and resets its ~30 census accumulators only by
+        // process exit; re-running it in-process saw the volumes selftest
+        // counter warm (g_usb_selftest_ok 1->2) and correctly refused the
+        // second run. A safe in-process re-run needs every static reset -
+        // a real risk of a silent mis-capture - so the real engine is honest:
+        // a new capture means reopen the app (exactly how the field ran it).
+        self.result = String::from("One capture per open - close and reopen SensusProbe to run again");
+        log("[ui] New run tapped on the real engine - reopening required (one capture per process)");
     }
 
     fn state(&self) -> i32 { self.state }
@@ -622,7 +628,7 @@ impl Backend {
 
 struct Cache {
     state: i32, step: i32, total: i32, sperm: i32, fperm: i32, eta: i32,
-    status: String, result: String,
+    status: String, run_task: String, run_session: String, result: String,
     rows: Vec<(String, bool, bool, String)>,
 }
 
@@ -652,7 +658,17 @@ fn sync(ui: &Main) {
     if v.eta != eta { s.set_eta(eta); v.eta = eta; }
     let status = e.status();
     let result = e.result();
-    if v.status != status { s.set_status(SharedString::from(status)); v.status = String::from(status); }
+    if v.status != status {
+        // split the verbatim C two-line narration into (task, session) so the
+        // run screen can seat each line at its own bar; the whole line stays
+        // in State.status untouched (the seam, and every look test, is unchanged)
+        let nl = status.find('\n').unwrap_or(status.len());
+        let (task, session) = status.split_at(nl);
+        let session = session.strip_prefix('\n').unwrap_or(session);
+        s.set_run_task(SharedString::from(task));       v.run_task = String::from(task);
+        s.set_run_session(SharedString::from(session)); v.run_session = String::from(session);
+        s.set_status(SharedString::from(status)); v.status = String::from(status);
+    }
     if v.result != result { s.set_result(SharedString::from(result)); v.result = String::from(result); }
     for (i, r) in e.rows().iter().enumerate() {
         let now = (r.label.clone(), r.checked, r.available, r.note.clone());
@@ -681,7 +697,6 @@ extern "C" {
      * (repr C, i8 for char; the u64 tail aligns to 8 on both sides). */
     fn spui_eng_select() -> i32;          // stick file: 1 = mock forced
     fn spui_eng_start_thread();
-    fn spui_eng_relaunch();
     fn spui_eng_toggle(row: i32);         // C gates state + availability
     fn spui_eng_request_start();
     fn spui_eng_abort_capture();
@@ -751,7 +766,8 @@ pub fn init(ui: &Main) {
         Backend::Mock(Engine::new())
     }), view: RefCell::new(Cache {
         state: -1, step: -1, total: -1, sperm: -1, fperm: -1, eta: -99,
-        status: String::new(), result: String::new(), rows: Vec::new(),
+        status: String::new(), run_task: String::new(), run_session: String::new(),
+        result: String::new(), rows: Vec::new(),
     }), model: Rc::new(VecModel::default()) });
     {
         let e = app.eng.borrow();
