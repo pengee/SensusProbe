@@ -1,0 +1,160 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * engine_bridge.c - the ONLY new C logic of the engine port (plan E2).
+ *
+ * The vendored production engine (probe.c worker + census + store lanes +
+ * cap32 + export) was byte-staged from the QZ-proven master; this file is
+ * what main.cpp used to be for it, plus the snapshot door the Slint UI
+ * polls. Nothing here owns policy: the picker model, the free-space trim,
+ * the subsume rule and every narration string stay inside the vendored
+ * production code paths, exactly as the field ran them.
+ *
+ * Threading: one worker (production probe_thread), everything here runs on
+ * the GUI thread. Cross-thread scalars are the production volatile LONGs
+ * (Interlocked doctrine); strings cross through probe.c's own ui_* fns,
+ * which serialize on g_ui_lock - the lock itself is this file's spinlock
+ * (clang CE target has no CRITICAL_SECTION import; a two-instruction
+ * test-and-set is all the tiny ui_ critical regions need, and it is correct
+ * on preemptive CE7 too: the region never sleeps and never re-enters). */
+#include <windows.h>
+#include <string.h>
+#include "sp.h"
+#include "spui_snap.h"
+
+/* ---- probe.c globals (stage_lane.py de-statics these three) -------------- */
+extern volatile LONG g_picker_mask;
+extern volatile LONG g_start_req;
+extern int           g_avail_mask;
+/* already global in probe.c, re-declared for clarity */
+extern volatile LONG g_probe_state;
+extern volatile LONG g_probe_step;
+extern volatile LONG g_probe_total;
+extern volatile LONG g_probe_sperm;
+extern volatile LONG g_probe_fperm;
+extern volatile LONG g_cancel;
+extern volatile LONG g_cap_abort;
+extern CRITICAL_SECTION g_ui_lock;
+extern WCHAR g_app_dir[MAX_PATH];
+extern WCHAR g_data_dir[MAX_PATH];
+
+DWORD WINAPI probe_thread(LPVOID arg);
+int  probe_picker_snapshot(char rows[SPUI_ROWS][SPUI_TEXTW], int *mask, int *scroll);
+
+/* ---- the lock (port/windows.h decls) -------------------------------------- */
+void InitializeCriticalSection(CRITICAL_SECTION *cs) { cs->h = 0; }
+void EnterCriticalSection(CRITICAL_SECTION *cs)
+{
+    while (InterlockedCompareExchange((volatile LONG *)&cs->h, 1, 0))
+        Sleep(0);                       /* cooperative sim: yields; real CE: fine */
+}
+void LeaveCriticalSection(CRITICAL_SECTION *cs)
+{
+    InterlockedExchange((volatile LONG *)&cs->h, 0);
+}
+
+/* ---- lifecycle ------------------------------------------------------------ */
+static HANDLE worker;
+
+void spui_eng_start_thread(void)
+{
+    static int kicked;
+    if (kicked) return;
+    kicked = 1;
+
+    InitializeCriticalSection(&g_ui_lock);
+
+    /* The prototype's data lane: its OWN sibling dir under the exe folder,
+     * falling back to \Temp\SensusProbeUI\. Deliberately NOT production's
+     * "<app-dir>/../data" or \Temp\SensusProbe - the 0x82 tile and this
+     * prototype may share a unit, and state/export files must never cross. */
+    {
+        WCHAR mod[MAX_PATH];
+        int i;
+        if (GetModuleFileNameW(NULL, mod, MAX_PATH)) {
+            for (i = (int)wcslen(mod) - 1; i > 0 && mod[i] != L'\\'; i--) ;
+            if (i > 0) {
+                mod[i + 1] = 0;
+                lstrcpynW(g_app_dir, mod, MAX_PATH);
+                lstrcpynW(g_data_dir, mod, MAX_PATH);
+                wcatW(g_data_dir, MAX_PATH, L"data\\");
+                if (ensure_dirw(g_data_dir)) goto dirs_ready;
+            }
+        }
+        lstrcpynW(g_data_dir, L"\\Temp\\SensusProbeUI\\", MAX_PATH);
+        ensure_dirw(g_data_dir);
+    dirs_ready:;
+    }
+
+    worker = CreateThread(NULL, 0, probe_thread, NULL, 0, NULL);
+}
+
+void spui_eng_join(int ms)
+{
+    if (worker) WaitForSingleObject(worker, (DWORD)ms);
+}
+
+/* ---- picker truth (production semantics, mirrored from ui_on_tap) --------- */
+void spui_eng_toggle(int row)
+{
+    char m[64], nb[12];
+    if (row < 0 || row >= SPUI_ROWS_N) return;
+    if ((int)g_probe_state != SP_ST_TARGETS) return;
+    if (!(g_avail_mask & SP_ROW_B(row))) {
+        lstrcpynA(m, "picker: row ", (int)sizeof(m));
+        u32s((unsigned)(row + 1), nb);        catA(m, (int)sizeof(m), nb);
+        catA(m, (int)sizeof(m), " unavailable - ignored");
+        log_msg(m);
+        return;
+    }
+    {
+        int old = (int)g_picker_mask, nm = spui_toggle(old, row);
+        InterlockedExchange(&g_picker_mask, nm);
+        lstrcpynA(m, "picker: row ", (int)sizeof(m));
+        u32s((unsigned)(row + 1), nb);        catA(m, (int)sizeof(m), nb);
+        catA(m, (int)sizeof(m), (nm & (1 << row)) ? " checked" : " unchecked");
+        log_msg(m);
+    }
+}
+
+void spui_eng_request_start(void)
+{
+    InterlockedExchange(&g_start_req, 1);
+    log_msg("picker: START requested");
+}
+
+void spui_eng_abort_capture(void)
+{
+    InterlockedExchange(&g_cap_abort, 1);
+    ui_status("capture: cancelling at next file boundary...");
+    log_msg("picker: capture ABORT requested (file boundary)");
+}
+
+void spui_eng_cancel(void)
+{
+    InterlockedExchange(&g_cancel, 1);
+}
+
+/* ---- the snapshot door ----------------------------------------------------- */
+void spui_eng_poll(SpuiSnap *out)
+{
+    static char rows[SPUI_ROWS_N][SPUI_TEXTW];
+    int i, mask = 0, scroll = 0;
+
+    memset(out, 0, sizeof(*out));
+    ui_snapshot(out->status, (int)sizeof(out->status),
+                out->result, (int)sizeof(out->result),
+                &out->state, &out->step, &out->total);
+    out->sperm = (int)g_probe_sperm;
+    out->fperm = (int)g_probe_fperm;
+
+    probe_picker_snapshot(rows, &mask, &scroll);   /* lock-held row copy */
+    (void)scroll;
+    out->picker_mask = mask;
+    out->avail_mask  = g_avail_mask;
+    for (i = 0; i < SPUI_ROWS_N; i++) {
+        lstrcpynA(out->row_text[i], rows[i], SPUI_LABELW);
+        out->row_checked[i]   = (mask >> i) & 1;
+        out->row_available[i] = (g_avail_mask >> i) & 1;
+    }
+
+    out->running = !(out->state == 2 || out->state == 3);  /* done/cancelled */
+}

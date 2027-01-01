@@ -24,8 +24,10 @@ extern "C" {
 #endif
 
 #define SPUI_ROWS_N   5
-#define SPUI_LABELW  64                    /* >= SPUI_TEXTW (sp.h 56) + slack */
-#define SPUI_NOTEW   8
+#define SPUI_LABELW  96                    /* == SPUI_TEXTW (sp.h) exactly:
+                                            * the row line IS production's
+                                            * text, tags like ' !space' and */
+#define SPUI_NOTEW   8                     /* the Rust side splits nothing */
 
 typedef struct {
     /* state machine: the g_probe_state values themselves (SP_ST_* in sp.h) */

@@ -94,21 +94,62 @@ TRANSFORMS['probe.c'] = [
                         step_nor_run();
                     }
 """),
+    # the SAME report/capture pair again inside the picker branch (deeper
+    # indent - and the one this UI actually runs)
+    (
+"""                __try {
+                    fin_ok = rep_finish_files(g_report_dir);
+                }
+                __except (log_msg("FINALIZE EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
+""",
+"""                {   /* E2 allowed-diff: SEH neutralized (stage_lane.py) */
+                    fin_ok = rep_finish_files(g_report_dir);
+                }
+"""),
+    (
+"""                __try {
+                    exp_ret = sp_capture_run(mask);
+                    exp_done = 1;
+                }
+                __except (log_msg("CAPTURE LANE EXCEPTION"), EXCEPTION_EXECUTE_HANDLER) {}
+""",
+"""                {   /* E2 allowed-diff: SEH neutralized (stage_lane.py) */
+                    exp_ret = sp_capture_run(mask);
+                    exp_done = 1;
+                }
+"""),
     # psxgate step retired: gate_call's SEH is the probe itself, and the JIT
     # question it answers was settled GREEN by the RG field run (2026-12-30).
     # A trap inside it must not be able to kill a capture session.
     (
-"""        { "graphics",     0 },
-        { "psxgate",      0 },
-        { "nor",          0 },
+"""        { "graphics",   0 },
+        { "psxgate",    0 },
+        { "nor",        0 },
 """,
-"""        { "graphics",     0 },
-        { "nor",          0 },
+"""        { "graphics",   0 },
+        { "nor",        0 },
 """),
     (
 """    fns[11] = step_psxgate;   fns[12] = step_nor;
 """,
 """    fns[11] = step_nor;       /* E2: psxgate step retired, see PROVENANCE */
+"""),
+    # de-statics for the bridge's snapshot door (engine_bridge.c externs):
+    # picker mask + START latch + availability map, nothing else exposed.
+    (
+"""static volatile LONG g_picker_mask;         /* SP_ROW_B(*) bits            */
+""",
+"""volatile LONG g_picker_mask;                /* E2: bridge reads/writes     */
+"""),
+    (
+"""static volatile LONG g_start_req;           /* START button latch          */
+""",
+"""volatile LONG g_start_req;                  /* E2: bridge latches          */
+"""),
+    (
+"""static int g_avail_mask;                    /* rows the scan can actually serve */
+""",
+"""int g_avail_mask;                           /* E2: bridge exposes          */
 """),
 ]
 
@@ -128,7 +169,10 @@ def main():
     fail = 0
     for name in PLAIN + PLAIN_H:
         src = os.path.join(args.prod, name)
-        data = open(src, 'rb').read()
+        # production src has mixed endings (probe.c is CRLF, capture.c is LF):
+        # staged files are normalized to LF deterministically, the PROVENANCE
+        # hash table records the staged bytes (allowed diff: EOL only)
+        data = open(src, 'rb').read().replace(b'\r\n', b'\n')
         dst = os.path.join(ENGINE, name)
         old = open(dst, 'rb').read() if os.path.exists(dst) else None
         if old != data:
@@ -139,7 +183,7 @@ def main():
 
     for name, pairs in TRANSFORMS.items():
         src = os.path.join(args.prod, name)
-        text = open(src, encoding='utf-8', newline='').read()
+        text = open(src, encoding='utf-8', newline='').read().replace('\r\n', '\n')
         for old, new in pairs:
             n = text.count(old)
             if n != 1:

@@ -43,9 +43,64 @@ branches (`GetVolumeInformationW`, host-test stubs) stay dead code.
 | `port/devmgmt.h`              | hand-mirror: DEVMGR_DEVICE_INFORMATION (blockdev.c reaches the getter via api()) |
 | `spec/coredll_ext.spec`       | app-local coredll extension fed to the kit's own `ihu-genimports.py` (submodule untouched): MoveFileW, GetDiskFreeSpaceExW, WideCharToMultiByte, CeGetVolumeInfoW, FileTimeToLocalFileTime, FileTimeToSystemTime, LocalSize, GetLocalTime — same `ihu_x_` thunk lane as the SDK base imports |
 
+## E2 lane (staged by `engine/tools/stage_lane.py` — rerun to resync; anchor
+## asserts make any upstream drift a hard stop)
+
+Allowed diffs (the script's whole repertoire — everything else byte-faithful):
+1. **EOL**: production src mixes CRLF/LF; staged files are normalized to LF.
+2. **SEH neutralized** (clang thumbv7-windows has no `__try`): every
+   `__try { X } __except (E) { Y }` becomes `{ X }` — normal path identical;
+   a fault now lands on the kit crash filter + Rust `host_fail` (visible),
+   never a silent handler. Sites: capture.c ×2 (export, cap32), probe.c ×6.
+3. **psxgate step retired** (probe.c): its `gate_call` SEH *is* the probe,
+   and the JIT-coherence question went GREEN on the RG field run
+   (2026-12-30). A capture session carries no JIT crash risk. `psxgate.c`
+   is simply not staged; inventory keeps all other sections (the m3 parity
+   tool checks inventory keys, not section identity).
+4. **De-static** of `g_picker_mask`, `g_start_req`, `g_avail_mask` (probe.c)
+   for `engine_bridge.c`'s snapshot door. Nothing else's linkage changed.
+
+| file          | sha256 (staged)  | transforms |
+|---------------|------------------|------------|
+| apisurface.c  | `125abcb1ab8aac0c` | EOL |
+| osinfo.c      | `845a7b766a111362` | — |
+| volumes.c     | `de2382ab2bddbe50` | EOL |
+| forensics.c   | `d032b582e869575d` | EOL |
+| blockdev.c    | `3667c608aa1d4e85` | EOL |
+| flash.c       | `baca8ecf7b20857f` | EOL |
+| registry.c    | `db7f8923ea3930b7` | EOL |
+| procs.c       | `892639c65433f898` | EOL |
+| modules.c     | `5c1cfde7287f824f` | EOL |
+| packages.c    | `b777c383f01f933f` | EOL |
+| graphics.c    | `d700d6e6a200594b` | EOL |
+| nor.c         | `a9522720aea322eb` | — |
+| report.c      | `cdf94420d68f4c7d` | EOL |
+| logsieve.c    | `7d39f23cdf80d817` | EOL |
+| store.c       | `77975fe10d9534ba` | EOL |
+| exporter.c    | `a70ef59fd9562ecb` | EOL |
+| logsieve.h    | `1f35d2cb36ce4eca` | — |
+| capture.c     | `b7d35d4e12b7d5b9` | SEH ×2 |
+| probe.c       | `c7a5d226428bd161` | SEH ×6, psxgate, de-static ×3 |
+
+(The EOL column reflects which production files happened to be CRLF; hashes
+above are the staged, LF-normalized bytes.)
+
 ## Not vendored (deliberately)
 
-Everything above Layer 1 (probe.c UI globals, capture.c dispatcher, nor.c, store.c,
-blockdev.c, volumes.c, exporter.c, forensics.c) arrives in E2 through
-`engine_bridge.c` — the bridge replaces the UI-side globals and SEH, per the
-approved plan.
+- `main.cpp` — replaced by `engine_bridge.c` (worker kick, data-dir policy —
+  the prototype's OWN `<exedir>\data\`, never production's sibling-`data`
+  or `\Temp\SensusProbe` — plus the `SpuiSnap` door, `spui_snap.h`).
+- `log.c` — replaced by `port/engine_log.c` (`log_msg` → `host_log` → the
+  prototype's own stick view.log; never impersonates SensusProbe-run.txt).
+- `psxgate.c` — see allowed-diff 3.
+
+## Bridge and safety notes
+
+`store.c` keeps the QZ doctrine verbatim: the SG pump (`sp_sg_read_range`,
+tiers + zero-fill-count, all-bad liveness probe, >1 GiB abort) is the ONE
+sanctioned raw read on store handles — no ReadFile/SetFilePointer on a
+`StoreHandle` (QI/QK DISMOUNT-reboot bug). `nor.c` keeps the 12-name
+read-only mangled allowlist; `DRF_Write`/FMD locks/ATA SECURITY/CMD6 SWITCH
+remain absent from all code (comments in nor.c enumerate the bans verbatim).
+`volumes.c` keeps the exactly-one-stick selftest gate that `capture.c`
+enforces at START.

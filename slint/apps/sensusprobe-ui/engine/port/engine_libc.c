@@ -55,6 +55,31 @@ size_t wcslen(const wchar_t *s)
     return n;
 }
 
+/* shlwapi-style helpers (port/windows.h): coredll exports these on WinCE;
+ * implementing costs no import and the ASCII fold is exact for every name
+ * the lane compares (device/store/module identifiers are ASCII). */
+int lstrlenW(LPCWSTR s)
+{
+    return (int)wcslen(s);
+}
+
+int lstrcmpW(LPCWSTR a, LPCWSTR b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return (int)*a - (int)*b;
+}
+
+int lstrcmpiW(LPCWSTR a, LPCWSTR b)
+{
+    for (;; a++, b++) {
+        unsigned ca = *a, cb = *b;
+        if (ca >= L'A' && ca <= L'Z') ca += 32u;
+        if (cb >= L'A' && cb <= L'Z') cb += 32u;
+        if (ca != cb) return (int)ca - (int)cb;
+        if (!ca) return 0;
+    }
+}
+
 void *malloc(size_t n)
 {
     if (!n) n = 1;

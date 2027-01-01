@@ -32,7 +32,7 @@ OBJ        += $(addprefix build/eng_,$(patsubst %.c,%.o,$(notdir $(wildcard engi
 # one rule, all three generator outputs (multi-target: the recipe runs once)
 $(EXT)/imports_coredll_ext.h $(EXT)/libihu_coredll_ext.a $(EXT)/coredll_ext.lib: engine/spec/coredll_ext.spec | build
 	python3 $(IHU_SDK)/tools/ihu-genimports.py $< --inc $(EXT) --lib $(EXT) --tmp build/genext
-build/eng_%.o: engine/%.c engine/cap32.h engine/sp.h $(EXT)/imports_coredll_ext.h Makefile | build
+build/eng_%.o: engine/%.c $(wildcard engine/*.h) $(EXT)/imports_coredll_ext.h Makefile | build
 	$(CC) $(ENG_CFLAGS) -c $< -o $@
 build/eng_libc.o: engine/port/engine_libc.c engine/port/windows.h engine/port/string.h engine/port/stdlib.h $(EXT)/imports_coredll_ext.h Makefile | build
 	$(CC) $(ENG_CFLAGS) -c $< -o $@
