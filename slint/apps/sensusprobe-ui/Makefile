@@ -27,7 +27,7 @@ OBJ     := $(addprefix build/,host.o log.o crash.o screen.o rt64.o start.o ihuli
 # ihu-genimports.py - the submodule stays untouched.
 EXT        := build/ext
 ENG_CFLAGS := $(IHU_CFLAGS) -D_WIN32_WCE=700 -Iengine -Iengine/port -I$(EXT)
-OBJ        += $(addprefix build/eng_,$(patsubst %.c,%,$(notdir $(wildcard engine/*.c)))) \
+OBJ        += $(addprefix build/eng_,$(patsubst %.c,%.o,$(notdir $(wildcard engine/*.c)))) \
               build/eng_libc.o build/eng_canary.o
 # one rule, all three generator outputs (multi-target: the recipe runs once)
 $(EXT)/imports_coredll_ext.h $(EXT)/libihu_coredll_ext.a $(EXT)/coredll_ext.lib: engine/spec/coredll_ext.spec | build
