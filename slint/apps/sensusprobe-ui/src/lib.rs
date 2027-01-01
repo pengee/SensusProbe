@@ -6,6 +6,7 @@
 extern crate alloc;
 use alloc::format;
 slint::include_modules!();
+mod bars;
 mod engine;
 mod model;
 mod shell;

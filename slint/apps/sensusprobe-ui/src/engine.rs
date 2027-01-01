@@ -16,6 +16,7 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use crate::bars::{Bars, BAND_CATALOG, BAND_DATA, BAND_EXPORT, BAND_VERIFY};
 use crate::model::{self as m, row_b};
 use crate::shell::{log, now};
 use crate::status;
@@ -50,18 +51,12 @@ struct Engine {
     rows: Vec<RowData>,
     files: Vec<(String, u64)>,   // the closed-set roster, in step order
     cum: Vec<u64>,          // running totals, cum[i] = end of file i
-    // task bars (UI contract, user 2026-12-31): session = all selected targets,
-    // file-perm = the CURRENT TASK - verify pass and capture.txt are work OF the
-    // tasks, not extra tasks. verify reads exactly what was captured, so each
-    // task's cost is 2 x its capture (+ the catalogue to the last one) and a
-    // single-task run shows both bars identical at every tick.
-    // cheap export lanes (forensics) are tasks of their own bytes: they ride
-    // after capture.txt in the walk and never claim a verify slice
-    tasks: Vec<(u64, u64, bool)>, // per task in walk order: (bytes, total cost, is raw lane)
-    task_of: Vec<i32>,      // per file: task index, -1 verify pass, -2 capture.txt
-    cap_total: u64,         // raw capture bytes only (the verify pass reads exactly these)
-    raw_last: usize,        // last raw task: carries the catalogue slice
-    cat: u64,               // capture.txt bytes in the walk, 0 when absent
+    // task bars (UI contract, user 2026-12-31) are computed by bars.rs - THE
+    // single implementation shared with the real C engine, so the two backends
+    // can never drift. The mock only maps each walked file to a (band, lane)
+    // and calls into Bars; see bars.rs for the raw/verify/catalogue/export layout.
+    bars: Bars,
+    task_of: Vec<u8>,       // per file: band<<4 | lane, feeding Bars::task_index
     sess_total: u64,
     sess_done: u64,
     cur: usize,             // index into files
@@ -98,7 +93,7 @@ impl Engine {
         Engine {
             phase: Phase::Scan, phase_at: now(), state: 1, rows,
             files: Vec::new(), cum: Vec::new(),
-            tasks: Vec::new(), task_of: Vec::new(), cap_total: 0, raw_last: 0, cat: 0,
+            bars: Bars::default(), task_of: Vec::new(),
             sess_total: 0, sess_done: 0,
             cur: 0, step_total: 0, abort: false, narrated_at: 0,
             status: "scanning the unit...".into(), result: String::new(),
@@ -163,72 +158,53 @@ impl Engine {
         for (_, b) in self.files.iter() { run += b; self.cum.push(run); }
         self.sess_total = run;
         self.step_total = self.files.len();
-        // group the walked files into the user's tasks: raw lanes by their first
-        // file's name, the forensics export as its own task; the trailing
-        // verify/catalogue belong to the RAW tasks they cover, proportionally -
-        // verify == capture bytes, so raw cost = 2 x capture (+ catalogue to the
-        // last raw); the export lane is just its own bytes, walked last
-        self.tasks.clear(); self.task_of.clear(); self.cap_total = 0;
-        self.raw_last = 0; self.cat = 0;
-        let mut slots = ["", "", "", ""]; let mut caps = [0u64; 4];
-        for (n, b) in self.files.iter() {
-            let key = if n.starts_with("nor-") { "nor" } else if n.starts_with("emmc-") { "emmc" }
-                else if n.starts_with("swdl-") { "swdl" } else if n.starts_with("forensics") { "foren" } else { "" };
-            if key.is_empty() { self.task_of.push(if n == "verify pass" { -1 } else { -2 }); continue; }
-            let mut idx = 0;
-            while idx < 4 && !slots[idx].is_empty() && slots[idx] != key { idx += 1; }
-            slots[idx] = key; caps[idx] += b;
-            self.task_of.push(idx as i32);
+        self.bars = Bars::default();   // start() runs again after "New run"
+        // Build the shared Bars from the walked roster (bars.rs is the single
+        // task-bar contract, shared with the real C engine). Raw lanes are the
+        // distinct prefixes in walk order; verify pass sizes itself to the raw
+        // total; capture.txt is the catalogue; the forensics export rides last.
+        // task_of maps each file to (band<<4 | lane) so Bars can answer both bars.
+        let prefixes = ["nor-", "emmc-", "swdl-"];
+        let mut lane_of = [usize::MAX; 3];
+        for k in 0..3 {
+            if self.files.iter().any(|(n, _)| n.starts_with(prefixes[k])) {
+                lane_of[k] = self.bars.caps.len();
+                self.bars.caps.push(self.files.iter().filter(|(n, _)| n.starts_with(prefixes[k])).map(|(_, b)| *b).sum());
+            }
         }
-        self.cat = if self.files.iter().any(|(n, _)| n == "capture.txt") { 4096 } else { 0 };
-        let raw_last = (0..4).rev().find(|&i| !slots[i].is_empty() && slots[i] != "foren");
-        for i in 0..4 {
-            if slots[i].is_empty() { continue }
-            if slots[i] == "foren" { self.tasks.push((caps[i], caps[i], false)); continue }
-            self.cap_total += caps[i];
-            let share = if Some(i) == raw_last { self.cat } else { 0 };
-            self.tasks.push((caps[i], caps[i] * 2 + share, true));   // capture + its share of verify
-        }
-        self.raw_last = self.tasks.iter().filter(|(_, _, r)| *r).count().saturating_sub(1);
+        self.bars.cat = if self.files.iter().any(|(n, _)| n == "capture.txt") { 4096 } else { 0 };
+        self.bars.export = self.files.iter().filter(|(n, _)| n.starts_with("forensics")).map(|(_, b)| *b).sum();
+        self.task_of = self.files.iter().map(|(n, _)| {
+            match prefixes.iter().position(|p| n.starts_with(p)) {
+                Some(k) => (BAND_DATA << 4) | lane_of[k] as u8,
+                None if n == "verify pass" => BAND_VERIFY << 4,
+                None if n == "capture.txt" => BAND_CATALOG << 4,
+                None => BAND_EXPORT << 4, // "forensics export"
+            }
+        }).collect();
         // what the run DECIDED to walk, in the log (field question SG run: the
         // per-file narration is screen-only verbatim C, so the stick log could
         // not say whether SWDL was walked - mask bits are the picker rows,
         // 0 NOR, 1 eMMC, 2 tail, 3 keys, 4 forensics, after subsume + trim)
-        log(&format!("[ui] plan: mask {:#07x}, {} walked, {} tasks", kept, self.files.len(), self.tasks.len()));
+        log(&format!("[ui] plan: mask {:#07x}, {} walked, {} tasks", kept, self.files.len(), self.bars.n_tasks()));
     }
 
-    /// the task bar for the current walk position. Walk layout: raw capture
-    /// [0, R), verify [R, 2R) shared by raw tasks proportionally, catalogue
-    /// [2R, 2R+cat) on the last raw task, forensics export last of all - so a
-    /// NOR-only run keeps both bars identical, while NOR + forensics closes
-    /// the NOR slice at the catalogue and then walks the export task.
+    /// the task bar for the current walk position, computed by Bars (the layout
+    /// and the single-task invariants live there; the mock just says which band
+    /// and lane the walked file is in).
     fn task_perm(&self) -> i32 {
-        if self.tasks.is_empty() { return 0 }
-        let ti = self.cur_task();
-        let (cap, cost, raw) = self.tasks[ti];
-        let walk = self.sess_done;
-        let mut done = if raw {
-            let start: u64 = self.tasks[..ti].iter().filter(|(_, _, r)| *r).map(|(c, _, _)| *c).sum();
-            let captured = walk.saturating_sub(start).min(cap);
-            let verify = walk.saturating_sub(self.cap_total).min(self.cap_total);
-            let mut d = captured;
-            if self.cap_total > 0 { d += ((verify as u128 * cap as u128) / self.cap_total as u128) as u64; }
-            if ti == self.raw_last { d += walk.saturating_sub(self.cap_total * 2).min(self.cat); }
-            d
-        } else {
-            walk.saturating_sub(self.cap_total * 2 + self.cat).min(cap) // the export lane, walked last
-        };
-        done = done.min(cost);
-        m::spui_permille(done, cost)
+        if self.bars.empty() { return 0 }
+        let (band, lane) = self.cur_band_lane();
+        let t = self.bars.task_index(band, lane);
+        self.bars.task_perm(t, self.sess_done)
     }
 
-    /// which task the bar shows: the walked file's own, or - during the trailing
-    /// verify/catalogue - the last raw task (all raw slices advance, their
-    /// per-mille equal); the export file names its own task
-    fn cur_task(&self) -> usize {
-        if self.files.is_empty() { return 0 }
-        let t = if self.cur < self.task_of.len() { self.task_of[self.cur] } else { -1 };
-        if t >= 0 { t as usize } else { self.raw_last }
+    /// band<<4 | lane for the walked file; past the last boundary the session is
+    /// complete and the last slice stands (the C cap_progress never prints N+1/N)
+    fn cur_band_lane(&self) -> (u8, usize) {
+        if self.files.is_empty() { return (BAND_DATA, 0) }
+        let e = if self.cur < self.task_of.len() { self.task_of[self.cur] } else { BAND_CATALOG << 4 };
+        ((e >> 4) as u8, (e & 0xF) as usize)
     }
 
     fn row_bytes(&self) -> [u64; m::SPUI_ROWS as usize] {

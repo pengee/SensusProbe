@@ -9,6 +9,8 @@ extern crate alloc;
 mod model;
 #[path = "../src/status.rs"]
 mod status;
+#[path = "../src/bars.rs"]
+mod bars;
 use model::*;
 
 const TT: i32 = 318; // fake tile.top() (IHU_NEW)
@@ -223,4 +225,64 @@ fn ui_state_machine() {
     assert_eq!(spui_state_next(SP_ST_CAPTURE, SPUI_EV_CAP_DONE, SPUI_CAP_PICK, all), 2, "state: capture done -> done");
     assert_eq!(spui_state_next(1, SPUI_EV_CANCEL, SPUI_CAP_PICK, all), 3, "state: cancel during scan -> cancelled");
     assert_eq!(spui_state_next(SP_ST_TARGETS, SPUI_EV_SCAN_DONE, SPUI_CAP_PICK, all), SP_ST_TARGETS, "state: invalid transition is a no-op");
+}
+
+// ---- THE BAR CONTRACT (user 2026-12-31), single impl in bars.rs shared by the
+// mock and the real C engine: top bar = overall progress of ALL targets, bottom
+// = the CURRENT TASK. These three invariants are what the field review pinned. ----
+const NOR: u64 = 12582912;
+const FOREN: u64 = 15_693_519;
+
+#[test]
+fn bars_single_task_identical() {
+    use bars::*;
+    // NOR alone (with its catalogue): the two bars must match at EVERY walk tick.
+    let b = Bars { caps: alloc::vec![NOR], cat: 4096, export: 0 };
+    let d = b.data_total();
+    assert_eq!(d, NOR, "single: data total is the one lane");
+    assert_eq!(b.total(), 2 * NOR + 4096, "single: denominator = 2x capture + catalogue");
+    let mut walk = 0;
+    while walk <= b.total() {
+        let task = b.task_perm(b.task_index(BAND_DATA, 0), walk);
+        let sess = spui_permille(walk, b.total());
+        assert_eq!(task, sess, "single task: bars identical at walk {walk}");
+        walk += NOR / 8;
+    }
+    assert_eq!(b.task_perm(0, b.total()), 1000, "single task closes at 100%");
+}
+
+#[test]
+fn bars_export_lanes_are_their_own_task() {
+    use bars::*;
+    // NOR + forensics: NOR's slice closes once its capture+verify+catalogue is
+    // done, and the export task walks the remaining bytes (they do NOT stay glued).
+    let b = Bars { caps: alloc::vec![NOR], cat: 4096, export: FOREN };
+    let d = b.data_total();
+    let nor_task = b.task_index(BAND_DATA, 0);
+    assert_eq!(b.task_perm(nor_task, 2 * d + 4096), 1000, "export: NOR slice full at end of catalogue");
+    assert_eq!(b.task_perm(b.task_index(BAND_EXPORT, 0), 2 * d + 4096), 0, "export: export bar starts empty after catalogue");
+    let mid = 2 * d + 4096 + FOREN / 2;
+    assert_eq!(b.task_perm(b.task_index(BAND_EXPORT, 0), mid), spui_permille(FOREN / 2, FOREN), "export: export bar tracks its own bytes");
+    assert_eq!(b.task_perm(b.task_index(BAND_EXPORT, 0), b.total()), 1000, "export: export bar closes");
+    // two tasks NOR + eMMC: one full while the other is only partway (field wording).
+    let emmc = 13434880u64 * 512;
+    let b = Bars { caps: alloc::vec![NOR, emmc], cat: 4096, export: 0 };
+    let d = b.data_total();
+    // at the moment the raw pass reaches the end of eMMC capture (NOR already done + verify),
+    // NOR's proportional slice is full and eMMC's is full too; check partway through verify:
+    let partway = d + d / 2; // half of the verify pass done
+    assert_eq!(b.task_perm(0, partway), spui_permille(NOR + (NOR / 2), 2 * NOR), "two: NOR verify proportional");
+    // the u128 proportional term must not wrap on eMMC-sized products (6.5 GiB x bytes):
+    assert!(b.task_perm(1, 2 * d + 4096) == 1000, "two: eMMC closes, no u64 wrap in verify term");
+}
+
+#[test]
+fn bars_task_index_routes_bands() {
+    use bars::*;
+    let b = Bars { caps: alloc::vec![NOR, 1312 * 0x100000], cat: 4096, export: FOREN };
+    assert_eq!(b.task_index(BAND_VERIFY, 0), 1, "bands: verify shows the last raw task");
+    assert_eq!(b.task_index(BAND_CATALOG, 0), 1, "bands: catalogue shows the last raw task");
+    assert_eq!(b.task_index(BAND_EXPORT, 0), 2, "bands: export is its own task after the raw lanes");
+    assert_eq!(b.n_tasks(), 3, "bands: 2 raw + 1 export");
+    assert!(Bars::default().empty(), "bands: empty bars idle");
 }
