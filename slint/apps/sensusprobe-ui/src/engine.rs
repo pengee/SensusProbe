@@ -585,8 +585,11 @@ impl RealEngine {
         // second run. A safe in-process re-run needs every static reset -
         // a real risk of a silent mis-capture - so the real engine is honest:
         // a new capture means reopen the app (exactly how the field ran it).
-        self.result = String::from("One capture per open - close and reopen SensusProbe to run again");
-        log("[ui] New run tapped on the real engine - reopening required (one capture per process)");
+        // The Done page normally shows CLOSE (not New run) on the real engine
+        // and the app ends there; this stays as the honest backstop in case
+        // any other route ever lands here.
+        self.result = String::from("One capture per open - close SensusProbe and open it again to run once more");
+        log("[ui] New run reached on the real engine - reopening required (one capture per process)");
     }
 
     fn state(&self) -> i32 { self.state }
@@ -702,6 +705,12 @@ extern "C" {
     fn spui_eng_abort_capture();
     fn spui_eng_cancel();
     fn spui_eng_poll(snap: *mut CSnap);
+
+    /* host/host.cpp: the app's own Close. Flushes the log to the sticks and
+     * posts WM_QUIT; Qt ends its loop, the host epilogue runs (shell->end(),
+     * guard_clear). An onFrame watchdog there ends the process if the message
+     * is ever ignored, so the button always lands. */
+    fn host_quit();
 }
 
 const SPUI_LABELW: usize = 96;
@@ -817,6 +826,14 @@ pub fn init(ui: &Main) {
         log("[ui] New run tapped");
         app.eng.borrow_mut().again();
         sync(&ui);
+    });
+    // the Done page shows this instead of New run on the real engine: one
+    // capture per open, so the way out is the app ending for good (the unit
+    // has no per-app close; without this the tester had to be told to
+    // "reopen" an app they could never close - user ask 2027-01-01)
+    ui.global::<State>().on_close(move || {
+        log("[ui] Close tapped - the app ends; a new capture needs a fresh open");
+        unsafe { host_quit() }   // returns if Qt keeps running the loop; the host watchdog then ends it
     });
     sync(ui);
 }

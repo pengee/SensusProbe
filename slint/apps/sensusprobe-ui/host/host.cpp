@@ -41,6 +41,7 @@ static CifUi *cif;
 static CifFullFn cif_full;
 static bool cif_ready, cif_tried;
 static unsigned full_ask_at;                            /* GetTickCount of the last ask; 0: none pending */
+static unsigned quit_at;                                /* Close tapped (host_quit); 0: no ask */
 
 static bool load_cif()
 {
@@ -164,7 +165,19 @@ public:
   /* It is done. Answer at once: waiting for a new frame leaves the unit's spinner up. */
   void onDid() { changing = false; look(); ivi.did_done(sysui, 0 /* drawn */); settle = SETTLE; }
   void onDraw() { undrawn = 0; screen_draw(); }
-  void onFrame() { if (!frames++) ihu_log(L"[host] first frame"); }
+  void onFrame()
+  {
+    if (!frames++) ihu_log(L"[host] first frame");
+    /* the Close ask must land: Qt's dispatcher ends the loop on WM_QUIT, but if
+     * it is somehow ignored, end the run the way the unit itself would - with
+     * the honest bookkeeping first (logs to the stick, guard says no failure). */
+    if (quit_at && GetTickCount() - quit_at > 3000) {
+      ihu_log(L"[host] Qt did not end the loop on WM_QUIT: closing the process");
+      log_to_sticks();
+      guard_clear();
+      TerminateProcess((HANDLE)66 /* GetCurrentProcess() on CE */, 0);
+    }
+  }
   /* The unit has closed the app. The window goes nowhere any more; what the app holds is given back. */
   void end() { ihu_log(L"[host] closed"); app_end(shown); shown = false; }
   void onTouch(int kind, int x, int y) { app_touch(kind, x - place.x, y - place.y); }
@@ -300,6 +313,15 @@ static void link(void *from, const char *signal, TileShell *to, const char *slot
 extern "C" void host_log(const wchar_t *s) { ihu_log(L"%s", s); }
 extern "C" void host_full_screen(void) { ihu_log(L"[host] asking for full screen"); if (sysui) ivi.full_screen(sysui); full_ask_at = GetTickCount(); }
 extern "C" void host_fail(void) { log_to_sticks(); TerminateProcess((HANDLE)66 /* GetCurrentProcess() on CE */, 3); for (;;) Sleep(1000); }
+
+/* Close from the app's own button (the field tool runs ONE capture per open, and
+ * the unit offers no per-app close, so the app must - user ask 2027-01-01).
+ * PostQuitMessage is how a CE app ends itself: WM_QUIT reaches Qt's own event
+ * dispatcher, exec() returns, and the normal epilogue below runs (shell->end(),
+ * guard_clear - "the app has closed itself: no failure"). The kit's simulator
+ * models exactly this (PostQuitMessage -> WM_QUIT in the queue -> its loop ends).
+ * The onFrame watchdog above covers a Qt that would ignore the message. */
+extern "C" void host_quit(void) { ihu_log(L"[host] quit requested"); log_to_sticks(); quit_at = GetTickCount(); PostQuitMessage(0); }
 
 static HANDLE data_file(const wchar_t *name, DWORD access, DWORD how)
 {

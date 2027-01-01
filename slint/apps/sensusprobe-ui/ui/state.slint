@@ -42,4 +42,7 @@ export global State {
     callback start();
     callback cancel();
     callback again();                           // mock-era: back to the picker after a run
+    callback close();                           // the real engine's one capture is spent:
+                                                // the Done page offers Close, which ends
+                                                // the app (the unit offers no per-app close)
 }
