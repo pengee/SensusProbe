@@ -106,6 +106,10 @@ def scene(name, args=(), want=()):
     (d / LOGS).mkdir(parents=True)
     (d / LOGS / 'view.log').write_text('the run before')
     (d / 'root/UH1').mkdir()                                       # a USB stick
+    # the real engine is the default now; these scenes are the mock era's
+    # look-tests and replay its fixture, so they force mock the way a field
+    # engineer would: a word in SensusprobeUi-engine.txt on the stick
+    (d / 'root/UH1' / 'SensusprobeUi-engine.txt').write_text('mock')
     for f, b in files.items(): (d / DATA / f).write_bytes(b)
     log, code = ihu_look.run(APP, steps, d, args=args)
     (d / 'log.txt').write_text(log)
@@ -140,6 +144,8 @@ def band_lock():
         d = out / name
         (d / DATA).mkdir(parents=True)
         (d / LOGS).mkdir(parents=True)
+        (d / 'root/UH1').mkdir(parents=True)                               # mock era look-test, like scene()
+        (d / 'root/UH1' / 'SensusprobeUi-engine.txt').write_text('mock')
         log, code = ihu_look.run(APP, steps, d)
         js = d / (steps[-1][5:] + '.json')
         if code or not js.exists():

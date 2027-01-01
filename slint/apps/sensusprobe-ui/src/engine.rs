@@ -493,7 +493,7 @@ impl RealEngine {
         self.sess_total = s.sess_total;
         // the C's step/total: census during scan, file steps during capture
         self.step = if s.total > 0 { s.step.clamp(1, s.total) } else { 0 };
-        self.step_total = s.total.max(0) as usize;
+        self.step_total = s.total.max(0);
 
         self.rows.clear();
         for i in 0..5 {
@@ -664,7 +664,7 @@ fn sync(ui: &Main) {
                 note: SharedString::from(r.note.as_str()),
             };
             // real starts with no rows (census fills them) - append, don't index
-            if i < app.model.len() { app.model.set_row_data(i, sr) } else { app.model.push(sr) }
+            if i < app.model.row_count() { app.model.set_row_data(i, sr) } else { app.model.push(sr) }
             if v.rows.len() == i { v.rows.push(now); } else { v.rows[i] = now; }
         }
     }
