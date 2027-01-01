@@ -66,7 +66,10 @@ typedef struct {
 } SpuiSnap;
 
 /* Entry points (engine_bridge.c). All callable from the GUI thread only. */
+int  spui_eng_select(void);         /* stick file SensusprobeUi-engine.txt:
+                                     * 1 = mock forced, 0 = real (default)   */
 void spui_eng_start_thread(void);   /* the one-time probe_thread kick        */
+void spui_eng_relaunch(void);       /* "New run": the one-shot worker again  */
 void spui_eng_toggle(int row);      /* honored only while state==SP_ST_TARGETS
                                      * and only on available rows (fail-
                                      * visible, exactly production)          */

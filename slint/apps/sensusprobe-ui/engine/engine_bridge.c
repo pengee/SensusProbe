@@ -59,6 +59,47 @@ void LeaveCriticalSection(CRITICAL_SECTION *cs)
     InterlockedExchange((volatile LONG *)&cs->h, 0);
 }
 
+/* ---- engine selection (Moon Probe house doctrine) -------------------------
+ * The stick file names the engine, never the VBF: 'mock' (leading token,
+ * ASCII) in SensusprobeUi-engine.txt at a USB stick root forces the fixture
+ * backend; absent or anything else = the real vendored engine. Scanned with
+ * the same volumes.c walk (UH* dirs off the root). Logged loudly through
+ * log_msg so the stick view.log records WHICH engine ran. */
+int spui_eng_select(void)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(L"\\*", &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        WCHAR p[3 * MAX_PATH];
+        char  buf[16];
+        DWORD got = 0;
+        HANDLE f;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (!(fd.cFileName[0] == L'U' && fd.cFileName[1] == L'H')) continue;
+        lstrcpynW(p, L"\\", 4);
+        wcatW(p, 3 * MAX_PATH, fd.cFileName);
+        wcatW(p, 3 * MAX_PATH, L"\\SensusprobeUi-engine.txt");
+        f = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        NULL, OPEN_EXISTING, 0, NULL);
+        if (f == INVALID_HANDLE_VALUE) continue;
+        if (ReadFile(f, buf, 8, &got, NULL) && got > 0) {
+            int i = 0;
+            while (i < (int)got && (buf[i] == ' ' || buf[i] == '\t'
+                                 || buf[i] == '\r' || buf[i] == '\n')) i++;
+            if (got >= (DWORD)(i + 4) && buf[i] == 'm' && buf[i + 1] == 'o'
+                && buf[i + 2] == 'c' && buf[i + 3] == 'k') {
+                CloseHandle(f); FindClose(h);
+                log_msg("engine: MOCK FORCED by SensusprobeUi-engine.txt");
+                return 1;
+            }
+        }
+        CloseHandle(f);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return 0;
+}
+
 /* ---- lifecycle ------------------------------------------------------------ */
 static HANDLE worker;
 
@@ -98,6 +139,22 @@ void spui_eng_start_thread(void)
 void spui_eng_join(int ms)
 {
     if (worker) WaitForSingleObject(worker, (DWORD)ms);
+}
+
+/* probe_thread is ONE session (production: census -> picker -> capture ->
+ * return). "New run" on the real backend runs the same one-shot again: the
+ * corrected (subsumed/trimmed) picker mask stands, the latches start clean,
+ * and the census re-runs - state goes back to 1 by itself (probe.c). */
+void spui_eng_relaunch(void)
+{
+    if (worker) {
+        WaitForSingleObject(worker, 30000);
+        CloseHandle(worker);
+        worker = NULL;
+    }
+    InterlockedExchange(&g_start_req, 0);
+    InterlockedExchange(&g_cap_abort, 0);
+    worker = CreateThread(NULL, 0, probe_thread, NULL, 0, NULL);
 }
 
 /* ---- picker truth (production semantics, mirrored from ui_on_tap) --------- */
