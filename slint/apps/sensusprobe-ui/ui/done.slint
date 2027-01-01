@@ -15,9 +15,10 @@ export component DonePage inherits Rectangle {
         PermilleBar { name: "session"; perm: State.state == 2 ? 1000 : State.session-perm; fill: Tokens.session; }
         Body { text: State.result; }
         // mock-truth line (user question after the SG run): "Capture OK" on a
-        // screen that wrote nothing reads as a missing delivery. Drop this
-        // line when the C engine crosses the seam and files really land.
-        Body { text: "prototype UI - mock session, nothing written to the stick"; }
+        // screen that wrote nothing reads as a missing delivery. The line
+        // survives exactly as long as the backend is the fixture: State.mock
+        // is set once in engine::init from the engine select.
+        if State.mock: Body { text: "prototype UI - mock session, nothing written to the stick"; }
         Rectangle { vertical-stretch: 1; }               // SLINT.md: children under `if` do not
         BigButton {                                     // count for a parent's height - hold it open
             text: "New run"; primary: false;

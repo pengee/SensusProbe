@@ -26,6 +26,12 @@ export global State {
     in-out property <string> status;            // engine-narrated, "\n" splits the lines
     in-out property <string> result;
     in-out property <bool> tile-stuck;          // UI watchdog: the shell has not granted full
+    in-out property <bool> mock: true;          // the engine kind, set once at startup (engine::init).
+                                                // The SI honesty lines ("nothing written") speak only
+                                                // while true; a real engine flips it false so the done
+                                                // page can claim the stick, because then the files are
+                                                // really there. Defaults true: an engine that forgot to
+                                                // say so keeps under-claiming - wrong the safe way
 
     callback toggle-row(int);
     callback start();

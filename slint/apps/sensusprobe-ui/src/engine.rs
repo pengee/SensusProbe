@@ -763,6 +763,9 @@ pub fn init(ui: &Main) {
         }
     }
     ui.global::<State>().set_rows(ModelRc::from(app.model.clone()));
+    // the honesty lines (done page, tile glance) speak per engine kind -
+    // the backend never changes during a run, so this is set exactly once
+    ui.global::<State>().set_mock(!real);
     *SLOT.0.borrow_mut() = Some(app);
     match sel {
         1 => log("[engine] mock: QZ fixture (DSK0 6560MiB, tail 1312MiB, NOR 12MiB) - FORCED by SensusprobeUi-engine.txt"),
