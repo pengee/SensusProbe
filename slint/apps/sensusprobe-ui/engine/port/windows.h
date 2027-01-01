@@ -9,6 +9,16 @@
 #include <ihu/ce.h>
 #include <ihu/ihu.h>
 
+/* calling conventions + MAX_PATH first - later typedefs in THIS header use
+ * WINAPI (the 01b7d6e round failed exactly there: clang sees an unknown
+ * identifier inside the LPTOP_LEVEL_EXCEPTION_FILTER signature) */
+#define MAX_PATH 260
+#ifndef WINAPI
+#define WINAPI
+#endif
+#define WINBASEAPI
+#define CALLBACK
+
 /* types the engine uses that ce.h does not carry */
 typedef char           CHAR;
 typedef char          *LPSTR;
@@ -28,6 +38,9 @@ typedef HINSTANCE      HMODULE;
  * GetProcAddress takes WIDE names - apisurface.c has the field notes) */
 typedef wchar_t        TCHAR;
 typedef const wchar_t *LPCTSTR;
+typedef HANDLE         HKEY;
+typedef LONG           LSTATUS;
+typedef unsigned char *LPBYTE;
 #define GetProcAddress GetProcAddressW
 typedef union { struct { DWORD LowPart, HighPart; }; unsigned long long QuadPart; } ULARGE_INTEGER;
 typedef union { struct { LONG LowPart, HighPart; }; long long QuadPart; } LARGE_INTEGER;
@@ -47,12 +60,19 @@ typedef LONG (WINAPI *LPTOP_LEVEL_EXCEPTION_FILTER)(LPEXCEPTION_POINTERS);
 #define EXCEPTION_CONTINUE_SEARCH   0
 #define EXCEPTION_EXECUTE_HANDLER   1
 
-#define MAX_PATH 260
-#ifndef WINAPI
-#define WINAPI
-#endif
-#define WINBASEAPI
-#define CALLBACK
+/* implemented by engine_bridge.c as an Interlocked spinlock (the tiny ui_*
+ * regions sleep nothing and never re-enter; correct on preemptive CE7 and
+ * trivially safe under the cooperative simulator - no new import) */
+void InitializeCriticalSection(CRITICAL_SECTION *cs);
+void EnterCriticalSection(CRITICAL_SECTION *cs);
+void LeaveCriticalSection(CRITICAL_SECTION *cs);
+
+/* shlwapi-style helpers the lane TUs call (coredll exports them; the kit
+ * header does not carry them - engine_libc.c implements, ASCII case fold is
+ * exact for every name these call sites ever compare) */
+int  lstrlenW(LPCWSTR s);
+int  lstrcmpW(LPCWSTR a, LPCWSTR b);
+int  lstrcmpiW(LPCWSTR a, LPCWSTR b);
 
 /* code pages (winnls.h) the engine's narrow conversions ask for */
 #define CP_ACP                      0u
@@ -75,6 +95,12 @@ typedef LONG (WINAPI *LPTOP_LEVEL_EXCEPTION_FILTER)(LPEXCEPTION_POINTERS);
 #define ERROR_INVALID_PARAMETER       87L
 #define ERROR_ALREADY_EXISTS          183L
 #define ERROR_NO_MORE_FILES           18L
+#define ERROR_INVALID_FUNCTION        1L
+#define ERROR_NO_MORE_ITEMS           259L
+#define ERROR_INVALID_INDEX           1413L
+
+/* module loading (flash.c datafile probe; storeapi bind) */
+#define LOAD_LIBRARY_AS_DATAFILE      0x00000040u
 
 /* ---- memory-info / version / registry surface for the E2 lane -------------
  * Values and layouts hand-mirrored from the WinCE700 SDK on this PC
