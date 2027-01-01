@@ -316,7 +316,7 @@ static void *sres(HMODULE hApi, const char *nm, const char **src_out)
 
 static void ft_ll(const char *key, FILETIME ft)
 {
-    rep_ll(key, ((LONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
+    rep_ll(key, ((LONGLONG)ft.hi << 32) | ft.lo /* E2 allowed-diff: kit ce.h FILETIME names */);
 }
 
 /* QR (QP field lesson: a MISSING cfg failed 100% silently and the RAW-PASS

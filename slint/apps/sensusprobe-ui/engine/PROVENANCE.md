@@ -59,13 +59,16 @@ Allowed diffs (the script's whole repertoire — everything else byte-faithful):
    tool checks inventory keys, not section identity).
 4. **De-static** of `g_picker_mask`, `g_start_req`, `g_avail_mask` (probe.c)
    for `engine_bridge.c`'s snapshot door. Nothing else's linkage changed.
+5. **FILETIME member names**: the kit's ce.h spells it `{lo, hi}`; the lane's
+   single pack-to-64 expression (identical in forensics.c and store.c) is
+   renamed `hi/lo`. Same two DWORDs, same order - value-identical by layout.
 
 | file          | sha256 (staged)  | transforms |
 |---------------|------------------|------------|
 | apisurface.c  | `125abcb1ab8aac0c` | EOL |
 | osinfo.c      | `845a7b766a111362` | — |
 | volumes.c     | `de2382ab2bddbe50` | EOL |
-| forensics.c   | `d032b582e869575d` | EOL |
+| forensics.c   | `185f99000a23b255` | EOL, FT-name |
 | blockdev.c    | `3667c608aa1d4e85` | EOL |
 | flash.c       | `baca8ecf7b20857f` | EOL |
 | registry.c    | `db7f8923ea3930b7` | EOL |
@@ -76,7 +79,7 @@ Allowed diffs (the script's whole repertoire — everything else byte-faithful):
 | nor.c         | `a9522720aea322eb` | — |
 | report.c      | `cdf94420d68f4c7d` | EOL |
 | logsieve.c    | `7d39f23cdf80d817` | EOL |
-| store.c       | `77975fe10d9534ba` | EOL |
+| store.c       | `2dedbbf2d60f70ef` | EOL, FT-name |
 | exporter.c    | `a70ef59fd9562ecb` | EOL |
 | logsieve.h    | `1f35d2cb36ce4eca` | — |
 | capture.c     | `b7d35d4e12b7d5b9` | SEH ×2 |

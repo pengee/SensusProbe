@@ -43,6 +43,8 @@ typedef LONG           LSTATUS;
 typedef unsigned char *LPBYTE;
 typedef LONG          *PLONG;
 typedef DWORD         *LPDWORD;
+typedef unsigned long long DWORDLONG;
+typedef unsigned char *PUCHAR;
 #define NO_ERROR                      0L
 #define GetProcAddress GetProcAddressW
 typedef union { struct { DWORD LowPart, HighPart; }; unsigned long long QuadPart; } ULARGE_INTEGER;

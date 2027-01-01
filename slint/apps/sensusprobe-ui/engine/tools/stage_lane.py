@@ -153,10 +153,20 @@ TRANSFORMS['probe.c'] = [
 """),
 ]
 
+# the kit's ce.h FILETIME is { DWORD lo, hi; } - same layout as Win32's
+# {dwLowDateTime, dwHighDateTime}, different member spellings. Both lane
+# sites are this one identical pack-to-64 expression.
+FT_PACK = (
+"""((LONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime""",
+"""((LONGLONG)ft.hi << 32) | ft.lo /* E2 allowed-diff: kit ce.h FILETIME names */""",
+)
+TRANSFORMS['forensics.c'] = [FT_PACK]
+TRANSFORMS['store.c'] = [FT_PACK]
+
 # files that go in byte-identical
-PLAIN = ['apisurface.c', 'osinfo.c', 'volumes.c', 'forensics.c', 'blockdev.c',
+PLAIN = ['apisurface.c', 'osinfo.c', 'volumes.c', 'blockdev.c',
          'flash.c', 'registry.c', 'procs.c', 'modules.c', 'packages.c',
-         'graphics.c', 'nor.c', 'report.c', 'logsieve.c', 'store.c',
+         'graphics.c', 'nor.c', 'report.c', 'logsieve.c',
          'exporter.c']
 PLAIN_H = ['logsieve.h']
 
@@ -199,7 +209,7 @@ def main():
         old_b = open(dst, 'rb').read() if os.path.exists(dst) else None
         if old_b != out:
             open(dst, 'wb').write(out)
-            print(f'staged {name} (SEH-neutralized)  sha256 {hashlib.sha256(out).hexdigest()[:16]}')
+            print(f'staged {name} (allowed-diffs applied)  sha256 {hashlib.sha256(out).hexdigest()[:16]}')
         else:
             print(f'unchanged {name}')
 

@@ -145,7 +145,7 @@ static void try_grab(const WCHAR *pathw, const char *san, ULONGLONG size,
     kbuild(key, (int)sizeof(key), "g", gi, "_path");   rep_s(key, san);
     kbuild(key, (int)sizeof(key), "g", gi, "_bytes");  rep_ll(key, (LONGLONG)size);
     kbuild(key, (int)sizeof(key), "g", gi, "_ft");
-    rep_ll(key, ((LONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
+    rep_ll(key, ((LONGLONG)ft.hi << 32) | ft.lo /* E2 allowed-diff: kit ce.h FILETIME names */);
 
     if (size == 0 || size > 0xFFFFFFFFull) {
         kbuild(key, (int)sizeof(key), "g", gi, "_action"); rep_s(key, "skipped_size");
