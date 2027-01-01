@@ -437,8 +437,27 @@ fn sync(ui: &Main) {
     }
 }
 
+extern "C" {
+    /// engine/port/canary.c: goldens of the vendored pure capture core (the
+    /// same byte-grammar the desktop host_test and the QZ run produced).
+    /// Returns failed checks, 0 = good; *checks = number run.
+    fn spui_engine_selftest(checks: *mut i32) -> i32;
+}
+
+/// The canary runs on EVERY start, both backends: pure logic, safe in the
+/// simulator, and it vouches for THIS binary. A nonzero return means the
+/// vendored C was mis-ported or the toolchain changed its meaning - better a
+/// loud abort at startup than a silent mis-capture in the car.
+fn canary() {
+    let mut checks: i32 = 0;
+    let fails = unsafe { spui_engine_selftest(&mut checks) };
+    log(&format!("[engine] core selftest {}/{} checks", checks - fails, checks));
+    assert_eq!(fails, 0, "engine canary: {fails}/{checks} checks failed");
+}
+
 /// Runs only from AppHooks::start (GUI thread, before the first frame).
 pub fn init(ui: &Main) {
+    canary();
     let app = Rc::new(AppEngine { eng: RefCell::new(Engine::new()), view: RefCell::new(Cache {
         state: -1, step: -1, total: -1, sperm: -1, fperm: -1, eta: -99,
         status: String::new(), result: String::new(), rows: Vec::new(),

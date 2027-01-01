@@ -1,0 +1,47 @@
+# Vendored capture engine — provenance
+
+Source: **pengee/SensusProbe** production tree (`D:\DEV\VS Projects\sensus\SensusProbe`),
+branch `master`, commit **`c68e8003af4cf6c9cf4bee4b2c2afc5a9f60ca53`** — the QA→RH
+lineage; the QZ field run captured the full eMMC/NOR session with this exact code and
+PC verification passed (`tools/m3_parity_check.py --profile sls13n`).
+
+License: production SensusProbe is GPL-3.0-only; this app is GPL-3.0-only. No flip.
+
+## Vendored files (byte-identical — `sha256sum` on `src/<file>` must match)
+
+| file         | sha256                                                           |
+|--------------|------------------------------------------------------------------|
+| `cap32.c`    | `7f390ebc448c2867aab789c0d4675a48c35fab1df9b2742f3f7b2fde209d42bb` |
+| `cap32.h`    | `b0c72363ba1586784bd7b8436991e03d8f9059ea6116523a6e625282de433260` |
+| `sp.h`       | `248699667e945bb1d2086aaae320cf1207dc8937fd6636164c2452f6899a28c5` |
+| `buf.c`      | `9e69ce8453bf8a5358493938733f4d65d07fedc3005831d31ed6dd9a8c44a5b6` |
+| `spstate.c`  | `f23042e5b77dfc2fb50398fa590fc298b586fb43028f60ce00592d4468491157` |
+| `spstate.h`  | `22b2b6d3682b7d59a438925419783e46e1608a74db51087570bbe722475506b8` |
+
+**Allowed diffs: NONE yet.** Any future delta against production goes in a table
+below (file, production sha, our change, why) — the drift guard is `tools/host_test.c`
+upstream plus this app's startup canary (`port/canary.c`).
+
+`sp.h` and `cap32.h` `#include <windows.h>`; the app compiles this directory with
+`-Iengine/port` in front, where a port `windows.h` shim wraps the IHU kit's
+`ihu/ce.h` + `ihu/ihu.h` (no Microsoft SDK headers enter the repo). Engine TUs get
+`-D_WIN32_WCE=700` so the CE branches (CeGetVolumeInfoW etc.) compile; desktop
+branches (`GetVolumeInformationW`, host-test stubs) stay dead code.
+
+## Port layer (app-written, not vendored)
+
+| file                          | role |
+|-------------------------------|------|
+| `port/windows.h`              | shim: kit ce.h/ihu.h + missing types/consts (SYSTEMTIME, ULARGE_INTEGER, CRITICAL_SECTION opaque, CP_*, ERROR_*), then includes the generated `imports_coredll_ext.h` from `build/ext` |
+| `port/string.h`               | decls for strcmp/strncmp/strchr/strstr/strncpy/wcslen (kit crt lacks them) |
+| `port/stdlib.h`               | decls for malloc/calloc/realloc/free/atoi |
+| `port/engine_libc.c`          | implements the above; heap over LocalAlloc/LocalSize/LocalFree |
+| `port/canary.c`               | `spui_engine_selftest(&n)` — startup goldens of the pure core (grammar/session/planning/catalog); Rust panics on any failure |
+| `spec/coredll_ext.spec`       | app-local coredll extension fed to the kit's own `ihu-genimports.py` (submodule untouched): MoveFileW, GetDiskFreeSpaceExW, WideCharToMultiByte, CeGetVolumeInfoW, FileTimeToLocalFileTime, FileTimeToSystemTime, LocalSize, GetLocalTime — same `ihu_x_` thunk lane as the SDK base imports |
+
+## Not vendored (deliberately)
+
+Everything above Layer 1 (probe.c UI globals, capture.c dispatcher, nor.c, store.c,
+blockdev.c, volumes.c, exporter.c, forensics.c) arrives in E2 through
+`engine_bridge.c` — the bridge replaces the UI-side globals and SEH, per the
+approved plan.

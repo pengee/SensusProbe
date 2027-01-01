@@ -20,6 +20,25 @@ include $(IHU_SDK)/sdk.mk
 IHU_CFLAGS := $(subst cortex-a15,cortex-a9,$(subst vfpv4-d16,vfpv3-d16,$(IHU_CFLAGS)))
 OBJ     := $(addprefix build/,host.o log.o crash.o screen.o rt64.o start.o ihulib.o entry.o) $(patsubst host/car/%.c,build/%.o,$(wildcard host/car/*.c))
 
+# the vendored capture engine (engine/PROVENANCE.md: byte-identical to production):
+# same toolchain and flags; -D_WIN32_WCE=700 lights the CE branches; the port
+# shims in engine/port provide windows.h/string.h/stdlib.h over the kit's ce.h.
+# Its extra coredll imports are generated into build/ext with the kit's own
+# ihu-genimports.py - the submodule stays untouched.
+EXT        := build/ext
+ENG_CFLAGS := $(IHU_CFLAGS) -D_WIN32_WCE=700 -Iengine -Iengine/port -I$(EXT)
+OBJ        += $(addprefix build/eng_,$(patsubst %.c,%,$(notdir $(wildcard engine/*.c)))) \
+              build/eng_libc.o build/eng_canary.o
+# one rule, all three generator outputs (multi-target: the recipe runs once)
+$(EXT)/imports_coredll_ext.h $(EXT)/libihu_coredll_ext.a $(EXT)/coredll_ext.lib: engine/spec/coredll_ext.spec | build
+	python3 $(IHU_SDK)/tools/ihu-genimports.py $< --inc $(EXT) --lib $(EXT) --tmp build/genext
+build/eng_%.o: engine/%.c engine/cap32.h engine/sp.h $(EXT)/imports_coredll_ext.h Makefile | build
+	$(CC) $(ENG_CFLAGS) -c $< -o $@
+build/eng_libc.o: engine/port/engine_libc.c engine/port/windows.h engine/port/string.h engine/port/stdlib.h $(EXT)/imports_coredll_ext.h Makefile | build
+	$(CC) $(ENG_CFLAGS) -c $< -o $@
+build/eng_canary.o: engine/port/canary.c engine/port/windows.h engine/port/string.h engine/port/stdlib.h engine/cap32.h $(EXT)/imports_coredll_ext.h Makefile | build
+	$(CC) $(ENG_CFLAGS) -c $< -o $@
+
 # the internet and the position: only with the folder host/net
 ifneq ($(wildcard host/net),)
 BEARSSL := $(ROOT)/third_party/bearssl
@@ -56,10 +75,11 @@ $(QT)/libihu_qt.a: host/qt.imports | build
 	python3 $(IHU_SDK)/tools/ihu-cxximports.py $< --lib $(QT) --tmp build/imports
 $(RUST): rustflags.py ui/fonts/none.conf $(wildcard src/*.rs icons/icon.svg) $(wildcard ui/*.slint ui/icons/*.svg ui/kit/*.slint ui/kit/icons/*.svg) Cargo.toml Cargo.lock build.rs armv7-ihu-ce7.json .cargo/config.toml
 	FONTCONFIG_FILE="$(CURDIR)/ui/fonts/none.conf" CARGO_ENCODED_RUSTFLAGS="$$(python3 rustflags.py)" cargo build --release
-$(EXE): $(OBJ) $(RUST) $(QT)/libihu_qt.a $(TLS)
+$(EXE): $(OBJ) $(RUST) $(QT)/libihu_qt.a $(TLS) $(EXT)/libihu_coredll_ext.a
 	$(LD) /machine:arm /filealign:0x1000 /subsystem:windows /entry:ihu_arm_entry /nodefaultlib /base:0x10000 /Brepro /map:build/sensusprobeui.map \
 	  /merge:.rdata=.data /out:$@ $(OBJ) $(RUST) $(TLS) $(QT)/libihu_qt.a $(QT)/Qt5Core.lib $(QT)/Qt5Gui.lib $(QT)/Qt5Quick.lib \
-	  $(IHU_SDK)/lib/libihu_coredll.a $(IHU_SDK)/lib/coredll.lib
+	  $(IHU_SDK)/lib/libihu_coredll.a $(IHU_SDK)/lib/coredll.lib \
+	  $(EXT)/libihu_coredll_ext.a $(EXT)/coredll_ext.lib
 	python3 $(IHU_SDK)/tools/ihu-cefix.py $@
 	python3 $(IHU_SDK)/tools/ihu-check.py $@
 	python3 $(ROOT)/tools/ihu-a9-check.py $@
