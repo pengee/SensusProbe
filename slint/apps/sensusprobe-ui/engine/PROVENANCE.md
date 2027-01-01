@@ -58,17 +58,31 @@ Allowed diffs (the script's whole repertoire — everything else byte-faithful):
    is simply not staged; inventory keeps all other sections (the m3 parity
    tool checks inventory keys, not section identity).
 4. **De-static** of `g_picker_mask`, `g_start_req`, `g_avail_mask` (probe.c)
-   for `engine_bridge.c`'s snapshot door. Nothing else's linkage changed.
+   for `engine_bridge.c`'s snapshot door - and one counter in forensics.c
+   (rule 6). Nothing else's linkage changed.
 5. **FILETIME member names**: the kit's ce.h spells it `{lo, hi}`; the lane's
    single pack-to-64 expression (identical in forensics.c and store.c) is
    renamed `hi/lo`. Same two DWORDs, same order - value-identical by layout.
+6. **UI byte cursor + telemetry globals** (write-only observability; no C
+   path reads them, `engine_bridge.c` copies them into the `SpuiSnap`):
+   capture.c gains `g_probe_sess_done/_sess_total` (set from the exact
+   `sd/sstot` pair `cap_file_progress` already receives, zeroed at both
+   session starts) and `g_probe_nor_bytes` (the DRF1 oracle value, stored
+   right where `job.nor_bytes` is decided); forensics.c's `g_fg_bytes`
+   harvest counter is de-statted. The captured coredll exports NO 64-bit
+   `Interlocked*` (verified against the QZ RAMIMAGE coredll.dll: only the
+   32-bit five + TestExchange), so the LONGLONG trio is guarded by
+   `g_ui_lock` - the same spinlock probe.c's `ui_*` use, initialized by
+   the bridge before CreateThread; every writer takes it, `poll()` reads
+   under it. Deadlock-free by shape: the guarded regions hold nothing else
+   and call nothing.
 
 | file          | sha256 (staged)  | transforms |
 |---------------|------------------|------------|
 | apisurface.c  | `125abcb1ab8aac0c` | EOL |
 | osinfo.c      | `845a7b766a111362` | — |
 | volumes.c     | `de2382ab2bddbe50` | EOL |
-| forensics.c   | `185f99000a23b255` | EOL, FT-name |
+| forensics.c   | `48f0b34ab13a6b57` | EOL, FT-name, de-static (rule 6) |
 | blockdev.c    | `3667c608aa1d4e85` | EOL |
 | flash.c       | `baca8ecf7b20857f` | EOL |
 | registry.c    | `db7f8923ea3930b7` | EOL |
@@ -82,7 +96,7 @@ Allowed diffs (the script's whole repertoire — everything else byte-faithful):
 | store.c       | `2dedbbf2d60f70ef` | EOL, FT-name |
 | exporter.c    | `a70ef59fd9562ecb` | EOL |
 | logsieve.h    | `1f35d2cb36ce4eca` | — |
-| capture.c     | `b7d35d4e12b7d5b9` | SEH ×2 |
+| capture.c     | `70b549f03c73fe02` | SEH ×2, byte cursor (rule 6) |
 | probe.c       | `c7a5d226428bd161` | SEH ×6, psxgate, de-static ×3 |
 
 (The EOL column reflects which production files happened to be CRLF; hashes

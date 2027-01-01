@@ -58,7 +58,7 @@ static const char *kWant[] = {
     "HL.TXT", "EXCEPTION.LOG", "ERROR.LOG", "SER_MSG.LOG", "IHUINFO.TXT", 0
 };
 
-static unsigned g_fg_bytes   = 0;
+unsigned g_fg_bytes   = 0;                /* E2: bridge reads (task size)  */
 static int g_fg_grabbed = 0, g_fg_blocked = 0, g_fg_listed = 0, g_fg_eidx = 0;
 /* QP rev3 review: dedup keys on the REAL uppercase unit path, not the
  * display 'san' - ring_probe and the \HDD6 recursion build different san

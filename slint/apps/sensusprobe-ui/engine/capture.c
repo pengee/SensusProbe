@@ -41,6 +41,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* E2 allowed-diff (UI byte cursor; engine_bridge.c reads under g_ui_lock,
+ * no C path does). No 64-bit Interlocked exists on this coredll, so the
+ * LONGLONG pair is lock-guarded; every writer here takes the lock too. */
+volatile LONGLONG g_probe_sess_done = 0;
+volatile LONGLONG g_probe_sess_total = 0;
+volatile LONGLONG g_probe_nor_bytes = 0;    /* DRF1 oracle, stored pre-leg  */
+extern CRITICAL_SECTION g_ui_lock;
+
 typedef struct {
     void   *drf;                 /* cap32_drf1 lane handle (NOR row)      */
     HANDLE  store;               /* sp_sg lane handle (eMMC row)          */
@@ -131,6 +139,10 @@ static void cap_file_progress(void *ctx, unsigned long long done,
 
     InterlockedExchange(&g_probe_sperm, sp);
     InterlockedExchange(&g_probe_fperm, fp);
+    EnterCriticalSection(&g_ui_lock);                 /* E2 diff: cursor */
+    g_probe_sess_done = (LONGLONG)sd;
+    g_probe_sess_total = (LONGLONG)sstot;
+    LeaveCriticalSection(&g_ui_lock);
 
     repaint = (done == stot)
            || ((done >> 24) != (unsigned long long)(c->pos_last >> 24)); /* per 16 MiB */
@@ -526,6 +538,10 @@ int sp_capture_run(int mask)
         InterlockedExchange(&g_probe_sperm, 0);
         InterlockedExchange(&g_probe_fperm, 0);
         g_cap_start_tick = GetTickCount();
+        EnterCriticalSection(&g_ui_lock);              /* E2 diff: cursor */
+        g_probe_sess_done = 0;
+        g_probe_sess_total = 0;
+        LeaveCriticalSection(&g_ui_lock);
         ui_status("capture: SWDL tail custom range...");
         (void)capture_tail_custom(&cx, 0ull);
         return export_ret;
@@ -588,6 +604,9 @@ int sp_capture_run(int mask)
             /* DEVICE oracle decides nor-full.bin size - 8 MiB (the 3.0 format
              * constant) would truncate: 3.2 keys live above that line */
             job.nor_bytes = cap32_drf1_size(cx.drf);
+            EnterCriticalSection(&g_ui_lock);         /* E2 diff: nor size */
+            g_probe_nor_bytes = (LONGLONG)job.nor_bytes;
+            LeaveCriticalSection(&g_ui_lock);
             if (job.nor_bytes == 0 || job.nor_bytes > CAP32_NOR_MAX) {
                 ui_result("Capture refused: DRF1 size unreadable");
                 log_msg("capture: refused - DRF1 FILE_END size implausible");
@@ -623,6 +642,10 @@ int sp_capture_run(int mask)
         InterlockedExchange(&g_probe_sperm, 0);
         InterlockedExchange(&g_probe_fperm, 0);
         g_cap_start_tick = GetTickCount();
+        EnterCriticalSection(&g_ui_lock);              /* E2 diff: cursor */
+        g_probe_sess_done = 0;
+        g_probe_sess_total = 0;
+        LeaveCriticalSection(&g_ui_lock);
         sp_state_cap_begin();                       /* pending "Cap32" on the stick */
         {   /* E2 allowed-diff: SEH neutralized (stage_lane.py); a cap32 crash
              * now lands on the kit crash filter + host_fail, never a silent 0 */

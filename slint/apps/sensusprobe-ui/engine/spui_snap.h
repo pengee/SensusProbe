@@ -50,6 +50,19 @@ typedef struct {
 
     /* worker life: 1 while the thread runs; 0 after its final state landed */
     int  running;
+
+    /* ---- BAR CONTRACT inputs (bars.rs stays the single implementation) -----
+     * The engine publishes the DEVICE geometry and the session byte cursor;
+     * Rust rebuilds the exact roster()/task layout with these REAL sizes
+     * (the mock does the same with its fixture constants), so the two bars
+     * are computed identically in both backends - never here. */
+    int  plan;                      /* spui_plan(mask): NONE/CAP32/TAIL      */
+    unsigned int dsk_sectors;       /* 0 when the scan had no DSK0 geometry  */
+    unsigned int dsk_bps;           /* 512 or 0                              */
+    unsigned long long nor_bytes;   /* DRF1 device oracle (0 if no NOR row)  */
+    unsigned long long fore_bytes;  /* sys_* harvest total (forensics task)  */
+    unsigned long long sess_done;   /* bytes walked incl. the verify pass    */
+    unsigned long long sess_total;  /* the C's session denominator           */
 } SpuiSnap;
 
 /* Entry points (engine_bridge.c). All callable from the GUI thread only. */

@@ -43,6 +43,63 @@ TRANSFORMS['capture.c'] = [
             ok = cap32_run(&job);
         }
 """),
+    # UI byte cursor for the BAR CONTRACT: write-only observability (no C path
+    # reads it); Rust's bars.rs computes the task contract from (done, total,
+    # geometry) - the C already computes exactly these in cap_file_progress.
+    # The captured coredll exports NO 64-bit Interlocked*, so the pair is
+    # published under g_ui_lock (probe.c's, spinlock in engine_bridge.c,
+    # initialized before CreateThread): poll() already reads under it, and
+    # these sections hold nothing while taking it - deadlock-free by shape.
+    (
+"""typedef struct {
+    void   *drf;""",
+"""/* E2 allowed-diff (UI byte cursor; engine_bridge.c reads under g_ui_lock,
+ * no C path does). No 64-bit Interlocked exists on this coredll, so the
+ * LONGLONG pair is lock-guarded; every writer here takes the lock too. */
+volatile LONGLONG g_probe_sess_done = 0;
+volatile LONGLONG g_probe_sess_total = 0;
+volatile LONGLONG g_probe_nor_bytes = 0;    /* DRF1 oracle, stored pre-leg  */
+extern CRITICAL_SECTION g_ui_lock;
+
+typedef struct {
+    void   *drf;"""),
+    (
+"""            job.nor_bytes = cap32_drf1_size(cx.drf);
+""",
+"""            job.nor_bytes = cap32_drf1_size(cx.drf);
+            EnterCriticalSection(&g_ui_lock);         /* E2 diff: nor size */
+            g_probe_nor_bytes = (LONGLONG)job.nor_bytes;
+            LeaveCriticalSection(&g_ui_lock);
+"""),
+    (
+"""    InterlockedExchange(&g_probe_sperm, sp);
+    InterlockedExchange(&g_probe_fperm, fp);
+""",
+"""    InterlockedExchange(&g_probe_sperm, sp);
+    InterlockedExchange(&g_probe_fperm, fp);
+    EnterCriticalSection(&g_ui_lock);                 /* E2 diff: cursor */
+    g_probe_sess_done = (LONGLONG)sd;
+    g_probe_sess_total = (LONGLONG)sstot;
+    LeaveCriticalSection(&g_ui_lock);
+"""),
+    (
+"""        g_cap_start_tick = GetTickCount();
+        ui_status("capture: SWDL tail custom range...");""",
+"""        g_cap_start_tick = GetTickCount();
+        EnterCriticalSection(&g_ui_lock);              /* E2 diff: cursor */
+        g_probe_sess_done = 0;
+        g_probe_sess_total = 0;
+        LeaveCriticalSection(&g_ui_lock);
+        ui_status("capture: SWDL tail custom range...");"""),
+    (
+"""        g_cap_start_tick = GetTickCount();
+        sp_state_cap_begin();""",
+"""        g_cap_start_tick = GetTickCount();
+        EnterCriticalSection(&g_ui_lock);              /* E2 diff: cursor */
+        g_probe_sess_done = 0;
+        g_probe_sess_total = 0;
+        LeaveCriticalSection(&g_ui_lock);
+        sp_state_cap_begin();"""),
 ]
 
 TRANSFORMS['probe.c'] = [
@@ -160,7 +217,15 @@ FT_PACK = (
 """((LONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime""",
 """((LONGLONG)ft.hi << 32) | ft.lo /* E2 allowed-diff: kit ce.h FILETIME names */""",
 )
-TRANSFORMS['forensics.c'] = [FT_PACK]
+TRANSFORMS['forensics.c'] = [FT_PACK,
+    # de-static the harvest counter: the bridge exposes it as the forensics
+    # task's real size (bar roster is latched at capture start, after the
+    # harvest finished - production never had a byte bar for this task).
+    (
+"""static unsigned g_fg_bytes   = 0;
+""",
+"""unsigned g_fg_bytes   = 0;                /* E2: bridge reads (task size)  */
+""")]
 TRANSFORMS['store.c'] = [FT_PACK]
 
 # files that go in byte-identical

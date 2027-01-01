@@ -24,6 +24,14 @@
 extern volatile LONG g_picker_mask;
 extern volatile LONG g_start_req;
 extern int           g_avail_mask;
+/* capture.c byte-cursor trio (E2 allowed-diff; written under g_ui_lock,
+ * read here under the same lock - no 64-bit Interlocked on this coredll) */
+extern volatile LONGLONG g_probe_sess_done;
+extern volatile LONGLONG g_probe_sess_total;
+extern volatile LONGLONG g_probe_nor_bytes;   /* DRF1 oracle, stored pre-leg */
+/* forensics.c harvest counter (E2 de-static) - the forensics task's real
+ * size; the roster is latched at capture start, i.e. after harvest ended */
+extern unsigned g_fg_bytes;
 /* already global in probe.c, re-declared for clarity */
 extern volatile LONG g_probe_state;
 extern volatile LONG g_probe_step;
@@ -155,6 +163,25 @@ void spui_eng_poll(SpuiSnap *out)
         out->row_checked[i]   = (mask >> i) & 1;
         out->row_available[i] = (g_avail_mask >> i) & 1;
     }
+
+    /* BAR CONTRACT inputs: geometry is the same live census the C itself
+     * plans with (sp_dsk0_geometry, spui_plan), the cursor trio is read
+     * under the lock its writers use. Rust rebuilds the identical roster()
+     * with these numbers - no bar math exists on this side. */
+    out->plan = spui_plan(mask);
+    {
+        unsigned long secs = 0, bps = 0;
+        if (sp_dsk0_geometry(&secs, &bps)) {
+            out->dsk_sectors = (unsigned int)secs;
+            out->dsk_bps     = (unsigned int)bps;
+        }
+    }
+    EnterCriticalSection(&g_ui_lock);
+    out->sess_done  = (unsigned long long)g_probe_sess_done;
+    out->sess_total = (unsigned long long)g_probe_sess_total;
+    out->nor_bytes  = (unsigned long long)g_probe_nor_bytes;
+    LeaveCriticalSection(&g_ui_lock);
+    out->fore_bytes = (unsigned long long)g_fg_bytes;  /* 32-bit aligned read */
 
     out->running = !(out->state == 2 || out->state == 3);  /* done/cancelled */
 }
