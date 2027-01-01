@@ -41,6 +41,9 @@ typedef const wchar_t *LPCTSTR;
 typedef HANDLE         HKEY;
 typedef LONG           LSTATUS;
 typedef unsigned char *LPBYTE;
+typedef LONG          *PLONG;
+typedef DWORD         *LPDWORD;
+#define NO_ERROR                      0L
 #define GetProcAddress GetProcAddressW
 typedef union { struct { DWORD LowPart, HighPart; }; unsigned long long QuadPart; } ULARGE_INTEGER;
 typedef union { struct { LONG LowPart, HighPart; }; long long QuadPart; } LARGE_INTEGER;
