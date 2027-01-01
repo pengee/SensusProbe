@@ -738,12 +738,17 @@ fn canary() {
 /// Runs only from AppHooks::start (GUI thread, before the first frame).
 pub fn init(ui: &Main) {
     canary();   // both backends: the canary vouches for the vendored C core
-    let forced = unsafe { spui_eng_select() } == 1;
-    if !forced { unsafe { spui_eng_start_thread() }; }  // the C census worker
-    let app = Rc::new(AppEngine { eng: RefCell::new(if forced {
-        Backend::Mock(Engine::new())
-    } else {
+    /* select codes (engine_bridge.c): 0 real, 1 stick-mock, 2 mock by
+     * SIMULATOR tell (the sim has no registry/toolhelp/storemgr - the C
+     * census would stop at the first unimplemented import), 3 stick-real
+     * (what the realsim scene plants to override the tell) */
+    let sel = unsafe { spui_eng_select() };
+    let real = sel == 0 || sel == 3;
+    if real { unsafe { spui_eng_start_thread() }; }  // the C census worker
+    let app = Rc::new(AppEngine { eng: RefCell::new(if real {
         Backend::Real(RealEngine::new())
+    } else {
+        Backend::Mock(Engine::new())
     }), view: RefCell::new(Cache {
         state: -1, step: -1, total: -1, sperm: -1, fperm: -1, eta: -99,
         status: String::new(), result: String::new(), rows: Vec::new(),
@@ -759,10 +764,11 @@ pub fn init(ui: &Main) {
     }
     ui.global::<State>().set_rows(ModelRc::from(app.model.clone()));
     *SLOT.0.borrow_mut() = Some(app);
-    if forced {
-        log("[engine] mock: QZ fixture (DSK0 6560MiB, tail 1312MiB, NOR 12MiB) - FORCED by SensusprobeUi-engine.txt");
-    } else {
-        log("[engine] real: vendored QZ-proven capture engine, census worker up");
+    match sel {
+        1 => log("[engine] mock: QZ fixture (DSK0 6560MiB, tail 1312MiB, NOR 12MiB) - FORCED by SensusprobeUi-engine.txt"),
+        2 => log("[engine] mock: QZ fixture (DSK0 6560MiB, tail 1312MiB, NOR 12MiB) - simulator tell, the sim carries no census imports"),
+        3 => log("[engine] real FORCED by SensusprobeUi-engine.txt - the simulator tell is overridden (realsim)"),
+        _ => log("[engine] real: vendored QZ-proven capture engine, census worker up"),
     }
 
     let w = ui.as_weak();

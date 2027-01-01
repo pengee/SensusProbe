@@ -59,17 +59,52 @@ void LeaveCriticalSection(CRITICAL_SECTION *cs)
     InterlockedExchange((volatile LONG *)&cs->h, 0);
 }
 
-/* ---- engine selection (Moon Probe house doctrine) -------------------------
- * The stick file names the engine, never the VBF: 'mock' (leading token,
- * ASCII) in SensusprobeUi-engine.txt at a USB stick root forces the fixture
- * backend; absent or anything else = the real vendored engine. Scanned with
- * the same volumes.c walk (UH* dirs off the root). Logged loudly through
- * log_msg so the stick view.log records WHICH engine ran. */
+/* ---- engine selection (Moon Probe house doctrine + the sim tell) ----------
+ * Codes: 0 = real (default), 1 = mock forced by stick file,
+ *        2 = mock by SIMULATOR TELL, 3 = real forced by stick file.
+ * The stick file names the engine, never the VBF: the leading token 'mock'
+ * or 'real' in SensusprobeUi-engine.txt at a USB stick root decides (same
+ * walk volumes.c uses - UH* dirs off the root). With no file: real on the
+ * car, mock in the simulator (see sim_tell: no \Windows on the virtual
+ * root), because the simulator has no registry/toolhelp/storemgr - the C
+ * census stops at the first unimplemented import there, and the kit
+ * scripts (loop/trouble/logs) build roots we can plant nothing in. The
+ * token still wins both ways: the realsim scene plants 'real' and runs
+ * the vendored engine against planted devices. */
+static int tok_eq(const char *b, const char *w)  /* ASCII, case-folded */
+{
+    int i;
+    for (i = 0; w[i]; i++) {
+        char c = b[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (c != w[i]) return 0;
+    }
+    return 1;
+}
+
+/* the simulator tell: every real WinCE root has \Windows - the kit sim's
+ * virtual FS root (root/) never gets one, and its package path lies the
+ * other way (ihu-tile-sim.py reports the honest-looking \HDD3\Qt\0x...
+ * dir). So: no \Windows directory -> simulator -> the fixture backend.
+ * (The sim cannot run the C census anyway: no registry/toolhelp/storemgr -
+ * the census stops at the first unimplemented import.) */
+static int sim_tell(void)
+{
+    DWORD a = GetFileAttributesW(L"\\Windows");
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) {
+        log_msg("engine: mock - SIMULATOR tell (no \\Windows on the root)");
+        return 2;
+    }
+    return 0;
+}
+
 int spui_eng_select(void)
 {
     WIN32_FIND_DATAW fd;
+    int ret;
     HANDLE h = FindFirstFileW(L"\\*", &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (h == INVALID_HANDLE_VALUE) return sim_tell();
+    ret = -1;
     do {
         WCHAR p[3 * MAX_PATH];
         char  buf[16];
@@ -87,17 +122,18 @@ int spui_eng_select(void)
             int i = 0;
             while (i < (int)got && (buf[i] == ' ' || buf[i] == '\t'
                                  || buf[i] == '\r' || buf[i] == '\n')) i++;
-            if (got >= (DWORD)(i + 4) && buf[i] == 'm' && buf[i + 1] == 'o'
-                && buf[i + 2] == 'c' && buf[i + 3] == 'k') {
-                CloseHandle(f); FindClose(h);
-                log_msg("engine: MOCK FORCED by SensusprobeUi-engine.txt");
-                return 1;
-            }
+            if (got >= (DWORD)(i + 4) && tok_eq(buf + i, "mock"))
+                ret = 1;
+            else if (got >= (DWORD)(i + 4) && tok_eq(buf + i, "real"))
+                ret = 3;
         }
         CloseHandle(f);
+        if (ret >= 0) break;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
-    return 0;
+    if (ret == 1) { log_msg("engine: MOCK FORCED by SensusprobeUi-engine.txt"); return 1; }
+    if (ret == 3) { log_msg("engine: real FORCED by SensusprobeUi-engine.txt"); return 3; }
+    return sim_tell();
 }
 
 /* ---- lifecycle ------------------------------------------------------------ */
