@@ -36,6 +36,17 @@ typedef struct { WORD wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, 
  * engine_bridge replaces it with a mutex, so an opaque stand-in is enough */
 typedef struct { HANDLE h; } CRITICAL_SECTION;
 
+/* clang on thumbv7-windows carries no SEH: the ported TUs lose their __try
+ * guards via engine/tools/stage_lane.py (PROVENANCE allowed-diffs); the kit
+ * crash filter + Rust host_fail is the visible fail lane. These decls are
+ * all probe.c's crash_filter signature needs - the pointer is never
+ * dereferenced there (the kit filter owns the real record). */
+typedef struct _EXCEPTION_POINTERS EXCEPTION_POINTERS;
+typedef EXCEPTION_POINTERS *PEXCEPTION_POINTERS, *LPEXCEPTION_POINTERS;
+typedef LONG (WINAPI *LPTOP_LEVEL_EXCEPTION_FILTER)(LPEXCEPTION_POINTERS);
+#define EXCEPTION_CONTINUE_SEARCH   0
+#define EXCEPTION_EXECUTE_HANDLER   1
+
 #define MAX_PATH 260
 #ifndef WINAPI
 #define WINAPI
