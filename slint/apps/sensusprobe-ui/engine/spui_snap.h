@@ -1,0 +1,66 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * The C<->Rust seam for the real capture engine (plan E2/E3). The vendored
+ * production engine keeps its own globals exactly as the QZ run ran them;
+ * this header adds ONLY the read surface the Slint UI polls, plus the few
+ * entry points that replace what main.cpp did on the production side.
+ *
+ * Threading: everything here is called from the GUI thread (Rust, via
+ * Hooks::tick / button handlers). The engine worker is one CreateThread;
+ * every cross-thread scalar it touches is a volatile LONG written with
+ * Interlocked* (production doctrine, probe.c), so a torn read here is
+ * structurally impossible: the snapshot copies single words and copies the
+ * strings under the same spin-lock the worker's ui_status uses.
+ *
+ * Progress model (deliberate): the snapshot carries NO task/bar structure.
+ * The BAR CONTRACT is bars.rs - one implementation, both backends. Rust
+ * derives (band, lane) from the same roster the mock builds (step index +
+ * walk bytes) and computes permilles through it; the engine only owes
+ * "which file, how far" exactly like g_probe_step/g_probe_sperm always did. */
+#ifndef SPROBE_UI_SNAP_H
+#define SPROBE_UI_SNAP_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SPUI_ROWS_N   5
+#define SPUI_LABELW  64                    /* >= SPUI_TEXTW (sp.h 56) + slack */
+#define SPUI_NOTEW   8
+
+typedef struct {
+    /* state machine: the g_probe_state values themselves (SP_ST_* in sp.h) */
+    int state;
+    int step, total;            /* census step, then cap32 file step (RA)    */
+    int sperm, fperm;           /* session / current-file permille (RA)      */
+
+    /* picker truth as the C sees it (production build_picker_rows output).
+     * label carries the whole row line incl. the ' !space' tag; availability
+     * is g_avail_mask - rows the scan cannot serve stay unchecked+untapped. */
+    int  avail_mask;
+    int  picker_mask;
+    int  row_checked[SPUI_ROWS_N];        /* mask bits, flattened            */
+    int  row_available[SPUI_ROWS_N];      /* avail bits, flattened           */
+    char row_text[SPUI_ROWS_N][SPUI_LABELW];
+
+    /* narration: the verbatim C lines (ui_status multi-line, ui_result) */
+    char status[256];
+    char result[256];
+
+    /* worker life: 1 while the thread runs; 0 after its final state landed */
+    int  running;
+} SpuiSnap;
+
+/* Entry points (engine_bridge.c). All callable from the GUI thread only. */
+void spui_eng_start_thread(void);   /* the one-time probe_thread kick        */
+void spui_eng_toggle(int row);      /* honored only while state==SP_ST_TARGETS
+                                     * and only on available rows (fail-
+                                     * visible, exactly production)          */
+void spui_eng_request_start(void);  /* the START latch (g_start_req)         */
+void spui_eng_abort_capture(void);  /* in-app CANCEL (g_cap_abort)           */
+void spui_eng_cancel(void);         /* shell exit: g_cancel (production law) */
+void spui_eng_poll(SpuiSnap *out);  /* lock-held copy, cheap                 */
+
+#ifdef __cplusplus
+}
+#endif
+#endif

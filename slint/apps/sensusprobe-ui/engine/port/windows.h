@@ -22,6 +22,13 @@ typedef unsigned long  DWORD_PTR;
 typedef long           LONG_PTR;
 typedef long long      LONGLONG;
 typedef unsigned long long ULONGLONG;
+typedef HINSTANCE      HMODULE;
+/* production built with UNICODE: TCHAR is WCHAR everywhere in these TUs, and
+ * the macro below is the winbase mapping the engine relies on (CE7's
+ * GetProcAddress takes WIDE names - apisurface.c has the field notes) */
+typedef wchar_t        TCHAR;
+typedef const wchar_t *LPCTSTR;
+#define GetProcAddress GetProcAddressW
 typedef union { struct { DWORD LowPart, HighPart; }; unsigned long long QuadPart; } ULARGE_INTEGER;
 typedef union { struct { LONG LowPart, HighPart; }; long long QuadPart; } LARGE_INTEGER;
 typedef struct { WORD wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds; } SYSTEMTIME;

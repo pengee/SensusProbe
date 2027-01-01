@@ -32,11 +32,15 @@ branches (`GetVolumeInformationW`, host-test stubs) stay dead code.
 
 | file                          | role |
 |-------------------------------|------|
-| `port/windows.h`              | shim: kit ce.h/ihu.h + missing types/consts (SYSTEMTIME, ULARGE_INTEGER, CRITICAL_SECTION opaque, CP_*, ERROR_*), then includes the generated `imports_coredll_ext.h` from `build/ext` |
-| `port/string.h`               | decls for strcmp/strncmp/strchr/strstr/strncpy/wcslen (kit crt lacks them) |
+| `port/windows.h`              | shim: kit ce.h/ihu.h + missing types/consts (SYSTEMTIME, ULARGE_INTEGER, CRITICAL_SECTION opaque, HMODULE/TCHAR/LPCTSTR + the `GetProcAddress→GetProcAddressW` winbase alias, CP_*, ERROR_*), then includes the generated `imports_coredll_ext.h` from `build/ext` |
+| `port/string.h`               | kit mem*/strlen decls (via `ihu/ihu.h` - spstate.c trusts `<string.h>` the MSVC way) + strcmp/strncmp/strchr/strstr/strncpy/wcslen |
 | `port/stdlib.h`               | decls for malloc/calloc/realloc/free/atoi |
 | `port/engine_libc.c`          | implements the above; heap over LocalAlloc/LocalSize/LocalFree |
+| `port/engine_log.c`           | `log_msg` onto the prototype's truth lane: host_log → tile log → stick view.log (production's log.c - \Temp + SensusProbe-run.txt - deliberately NOT vendored, so the prototype never impersonates production's files) |
 | `port/canary.c`               | `spui_engine_selftest(&n)` — startup goldens of the pure core (grammar/session/planning/catalog); Rust panics on any failure |
+| `port/storemgr.h`             | hand-mirror (SDK-verified): STOREINFO/PARTINFO/STORE/SECTORNUM + sizes — types only, store.c binds everything dynamically via storeapi.dll |
+| `port/tlhelp32.h`             | hand-mirror: PROCESSENTRY32/MODULEENTRY32/THREADENTRY32 + TH32CS_* (incl. WinCE's th32MemoryBase/th32AccessKey tail) — types only, procs/modules bind via api() |
+| `port/devmgmt.h`              | hand-mirror: DEVMGR_DEVICE_INFORMATION (blockdev.c reaches the getter via api()) |
 | `spec/coredll_ext.spec`       | app-local coredll extension fed to the kit's own `ihu-genimports.py` (submodule untouched): MoveFileW, GetDiskFreeSpaceExW, WideCharToMultiByte, CeGetVolumeInfoW, FileTimeToLocalFileTime, FileTimeToSystemTime, LocalSize, GetLocalTime — same `ihu_x_` thunk lane as the SDK base imports |
 
 ## Not vendored (deliberately)
