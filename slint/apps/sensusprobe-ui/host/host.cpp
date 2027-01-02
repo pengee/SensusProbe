@@ -29,6 +29,7 @@ class SystemUi { public: Layout layout() const; };       /* only to get a method
 typedef Layout (SystemUi::*LayoutFn)() const;
 static LayoutFn ivi_layout;
 static void *sysui;
+static QQuickView *g_view;                                /* the app's own window (set by ihu_main) */
 
 /* QtVictoriaIF.dll: the SystemUI singleton Volvo's own apps use. The SC car run proved the shell ignores
  * QIVIBuiltInSystemUI::requestFullScreenView on our hand-constructed instance (the sensus-sdk parity report
@@ -316,12 +317,25 @@ extern "C" void host_fail(void) { log_to_sticks(); TerminateProcess((HANDLE)66 /
 
 /* Close from the app's own button (the field tool runs ONE capture per open, and
  * the unit offers no per-app close, so the app must - user ask 2027-01-01).
- * PostQuitMessage is how a CE app ends itself: WM_QUIT reaches Qt's own event
- * dispatcher, exec() returns, and the normal epilogue below runs (shell->end(),
- * guard_clear - "the app has closed itself: no failure"). The kit's simulator
- * models exactly this (PostQuitMessage -> WM_QUIT in the queue -> its loop ends).
- * The onFrame watchdog above covers a Qt that would ignore the message. */
-extern "C" void host_quit(void) { ihu_log(L"[host] quit requested"); log_to_sticks(); quit_at = GetTickCount(); PostQuitMessage(0); }
+ * The SK car run proved the mechanics (Close tapped -> quit requested -> the SAME
+ * second [host] closed: WM_QUIT really ends Qt's loop and the normal epilogue
+ * runs) and its one gap: leaving with the full-screen EGL window still MAPPED
+ * darkens the region - the HMI never sees the surface go away, and the tester is
+ * left staring at a big black window with no sign the app ended. So hide FIRST:
+ * the exact call the shell performs on every unit collapse (view->hide above,
+ * field-proven), and the screen answers the tap at once - before the stick log
+ * flush, which is what read as "clicking does nothing" (the flush took a second
+ * with no visible feedback). PostQuitMessage is then the CE way to end itself:
+ * the kit's simulator models it exactly (PostQuitMessage -> WM_QUIT -> loop end),
+ * and the onFrame watchdog above covers a Qt that would ignore the message. */
+extern "C" void host_quit(void)
+{
+  ihu_log(L"[host] quit requested");
+  if (g_view) g_view->as<QWindow>()->hide();               /* the screen recovers now, not after the flush */
+  log_to_sticks();
+  quit_at = GetTickCount();
+  PostQuitMessage(0);
+}
 
 static HANDLE data_file(const wchar_t *name, DWORD access, DWORD how)
 {
@@ -413,6 +427,7 @@ extern "C" int ihu_main(void)
   qInstallMessageHandler(on_qt_message);
   new (ihu_alloc(1024)) QGuiApplication(g_argc, g_argv, 0x050100);
   QQuickView *view = new (ihu_alloc(1024)) QQuickView(0);
+  g_view = view;
   view->setResizeMode(QQuickView::SizeRootObjectToView);
   view->as<QWindow>()->resize(SCREEN_W, SCREEN_H);
   view->as<QQuickWindow>()->setColor(QColor(Qt::transparent));
