@@ -286,3 +286,50 @@ fn bars_task_index_routes_bands() {
     assert_eq!(b.n_tasks(), 3, "bands: 2 raw + 1 export");
     assert!(Bars::default().empty(), "bands: empty bars idle");
 }
+
+#[test]
+fn bars_nor_forensics_only_sweep() {
+    // The SL field run (2027-01-02) selected NOR + forensics with NO tail and
+    // no eMMC - mask 0x10001, a walk shape the car had never run: one raw lane,
+    // the catalogue riding it, the export lane after, in case 1 where the
+    // bridge remap is the plain min(2*data). The session froze seconds after
+    // START and the stick stayed silent on what the UI did next, so this locks
+    // the whole coordinate path this selection can reach - every task route,
+    // every walk edge - panic-free and 0..=1000 by construction.
+    use bars::*;
+    let b = Bars { caps: alloc::vec![NOR], cat: 4096, export: FOREN };
+    let d = b.data_total();                       // == NOR alone
+    let base = 2 * d + b.cat;
+    // the tick's roster for this mask: nor-full.bin, verify pass, capture.txt,
+    // forensics export (cum over file bytes, walk in Bars coordinates)
+    let cum = alloc::vec![d, 2 * d, 2 * d + 4096, base + FOREN];
+    let task_of = alloc::vec![(BAND_DATA << 4) as u8, (BAND_VERIFY << 4) as u8,
+                              (BAND_CATALOG << 4) as u8, (BAND_EXPORT << 4) as u8];
+    let edges = alloc::vec![0u64, 1, d / 2, d - 1, d, d + d / 2, 2 * d - 1, 2 * d,
+                            2 * d + 1, 2 * d + 4096, base - 1, base, base + 1,
+                            base + FOREN / 2, base + FOREN - 1, base + FOREN,
+                            base + FOREN + 1, 1 << 40, u64::MAX];
+    for w in edges.iter().copied() {
+        let walk = w.min(2 * d);                  // what remap case 1 returns
+        let cur = cum.iter().position(|&c| walk < c).unwrap_or(cum.len());
+        let e = if cur < task_of.len() { task_of[cur] } else { (BAND_CATALOG << 4) as u8 };
+        let p = b.task_perm(b.task_index((e >> 4) as u8, (e & 0xF) as usize), walk);
+        assert!((0..=1000).contains(&p), "nor+fore sweep: perm {p} out of range at walk {w}");
+    }
+    // a coarse sweep of the whole coordinate space too, not only the edges
+    let mut w = 0u64;
+    while w < base + FOREN {
+        let cur = cum.iter().position(|&c| w < c).unwrap_or(cum.len());
+        let e = if cur < task_of.len() { task_of[cur] } else { (BAND_CATALOG << 4) as u8 };
+        let p = b.task_perm(b.task_index((e >> 4) as u8, (e & 0xF) as usize), w);
+        assert!((0..=1000).contains(&p), "nor+fore sweep: coarse perm {p} at {w}");
+        w += (base + FOREN) / 4096;
+    }
+    // the routes no walk reaches but the C could still report: every band x lane
+    for band in 0..5u8 {
+        for lane in 0..4usize {
+            let p = b.task_perm(b.task_index(band, lane), 2 * d + 4096 + FOREN);
+            assert!((0..=1000).contains(&p), "nor+fore routes: perm at band {band} lane {lane}");
+        }
+    }
+}
