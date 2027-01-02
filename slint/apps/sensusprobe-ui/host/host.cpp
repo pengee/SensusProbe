@@ -456,6 +456,15 @@ extern "C" int ihu_main(void)
   shell->begin();
   ihu_log(L"[host] running");
   int code = QGuiApplication::exec();
+  ihu_log(L"[host] the Qt loop ended, code %d", code);   /* who ended it is the first question of every incident */
+  /* Hide first, WHATEVER ended the loop. The SL run (2027-01-02) proved the unit
+   * can end a FULL app without a single place callback: 2 s after START (a NOR
+   * capture mid-write, the user HOME-switched) the platform window closed, Qt's
+   * default quitOnLastWindowClosed returned exec() cleanly - no [crash] line, no
+   * state 7, no hidden - and the mapped full-screen surface died unhidden, so
+   * the HMI kept the black region until the car slept. host_quit hides earlier
+   * for instant feedback; this is the net under every other exit. */
+  if (g_view) g_view->as<QWindow>()->hide();
   shell->end();
   guard_clear();                                         /* the unit has closed the app, or it has closed itself: no failure */
   return code;
